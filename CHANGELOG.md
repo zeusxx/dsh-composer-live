@@ -2,6 +2,15 @@
 
 > 更新日志以中文记录。Changelog entries are written in Chinese.
 
+## 0.5.1（2026-12-02）
+
+**只更新 npm 包的简介与关键词，插件代码与 0.5.0 完全一致——已安装 0.5.0 的用户不需要升级。**
+
+### 🔍 npm 搜索可见性
+
+- **简介重写为中英双语**，让常见搜索词在简介里连续出现。实测 npm 搜索对「查询的几个词相邻出现」给很高的分：搜 `dsh composer` 时，简介里写有连续 "DSH composer" 的包普遍排在两个词分开写的前面，名字里有没有 composer、下载量多少都压不过这一点。
+- **关键词补充** `markdown-editor`、`markdown-input`、`code-block`、`task-list`、`rich-text` 与中文词（输入框、实时预览、代码块、markdown 编辑器）。
+
 ## 0.5.0（2026-11-22）
 
 **竞品调研落地版：吸收 dsh-markdown-input（takeover 路线竞品）与 ChatGPT 输入区行为验证过的四个能力 + 一个防御性加固。**
