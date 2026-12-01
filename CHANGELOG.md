@@ -2,6 +2,16 @@
 
 > 更新日志以中文记录。Changelog entries are written in Chinese.
 
+## 0.5.2（2026-12-02）
+
+**仍然只改 npm 简介，插件代码与 0.5.0 完全一致。**
+
+### 🔍 npm 搜索可见性（续）
+
+- 0.5.1 发布后实测：两词搜索（`dsh composer`、`dsh markdown`）排名大幅上升，但三词搜索（`dsh markdown editor`、`dsh live preview`）没有变化。
+- 原因是 npm 搜索要求**查询的几个词整串连续出现**才给高分，只连对一部分不算。实测三词搜索下，简介里含整串的包得 124～254 分，其余全部在 95 分以下。
+- 本版把这几组整串写进简介：`DSH Markdown editor`、`DSH live preview`、`DSH composer`。
+
 ## 0.5.1（2026-12-02）
 
 **只更新 npm 包的简介与关键词，插件代码与 0.5.0 完全一致——已安装 0.5.0 的用户不需要升级。**
