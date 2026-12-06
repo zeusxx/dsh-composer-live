@@ -20,6 +20,16 @@
  *   DSH_CL_E2E_PROFILE   E2E 专用 Chrome profile 目录（默认 ~/.dsh-cl-e2e-profile-<端口>）
  *   DSH_CL_TARGET        目标别名（--target <name> 同效；仅用于报告文件名/日志/传给
  *                        deploy.mjs，默认 default）
+ *   DSH_CL_E2E_LOCALSTORAGE  JSON 对象；页面脚本运行之前逐项写入 localStorage（刷新同样生效）。
+ *                        用来把「会和服务端/别的浏览器同步状态」的第三方插件在测试浏览器里隔离掉
+ *   DSH_CL_TEST_WORKSPACE    用此名称锁定专用空白会话（默认 dsharness-test）
+ *   DSH_CL_E2E_CLIENT        可选本地客户端文件，只替换独立测试浏览器加载的代码
+ *
+ * 测试环境隔离（2026-12-04 起，都是对被测实例上第三方插件的防御，不改本插件行为）：
+ *   ① 关弹窗只点「跳过向导 / 跳过 / 稍后 / 关闭 / ✕」，带「整理 / 发布团队」字样的按钮一律不点——
+ *      有的插件首启弹窗里有一点就真的启动后台任务的按钮；
+ *   ② 自动关闭 dsh-prompt-history 的「AI 续写」：它默认开启，打字停顿约 2 秒就向模型请求续写，
+ *      补全字出现时 Tab 被「接受补全」占用，Tab 缩进场景会失败，而且每次停顿都是一次真实的模型请求。
  *
  * 鉴权：cookie 注入法（token 拿不到——launchToken 是进程内存随机）。cookie 来源优先级：
  *   ① 环境变量 DSH_CL_AUTH_COOKIE；② 本目录 cookie-<端口>.txt；
@@ -34,6 +44,8 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { SCENARIOS } from "./scenarios.mjs";
+import { blockComposerSubmissions } from "./submit-guard.mjs";
+import { composerClientOverride } from "./client-override.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.dirname(HERE);
@@ -82,6 +94,9 @@ const opt = {
 const log = (s) => console.log(s);
 const die = (s) => { console.error("失败: " + s); process.exit(1); };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const clientFile = process.env.DSH_CL_E2E_CLIENT;
+if (clientFile && opt.withDeploy) die("浏览器客户端替换与 --with-deploy 请分别运行");
+const clientOverride = clientFile ? composerClientOverride(fs.readFileSync(path.resolve(clientFile), "utf8")) : null;
 
 // ---------- cookie ----------
 // 优先级：环境变量 > cookie-<端口>.txt > 自动获取（服务端对无 cookie 的本机请求直接在
@@ -137,7 +152,8 @@ try {
 const srcVer = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8")).version;
 let dstVer = null;
 try { dstVer = JSON.parse(fs.readFileSync(DST_PKG, "utf8")).version; } catch { /* 部署副本不存在 */ }
-if (dstVer == null) log(`插件版本 v${srcVer}（未找到部署副本，跳过版本对照：${DST_PKG}）`);
+if (clientOverride) log(`独立窗口将按 SHA-256 核对指定客户端；工作区 v${srcVer}，磁盘部署版本 ${dstVer ?? "未知"}`);
+else if (dstVer == null) log(`插件版本 v${srcVer}（未找到部署副本，跳过版本对照：${DST_PKG}）`);
 else if (srcVer !== dstVer) die(`源码 v${srcVer} 与部署副本 v${dstVer} 不一致——先部署（--with-deploy）再测`);
 else log(`插件版本 v${srcVer}（源码=部署副本）`);
 
@@ -176,11 +192,24 @@ class CDP {
 		this.id = 0;
 		this.pending = new Map();
 		this.consoleErrors = [];
+		this.targetGone = false;
 		this.ready = new Promise((res, rej) => {
 			this.ws.onopen = () => res();
 			this.ws.onerror = (e) => rej(new Error("CDP WebSocket 错误"));
 		});
 		this.ws.onmessage = (ev) => this._onMsg(String(ev.data));
+		this.ws.onclose = () => this.disconnect("CDP WebSocket 已关闭");
+	}
+	get connected() {
+		return !this.targetGone && this.ws.readyState === WebSocket.OPEN;
+	}
+	disconnect(reason) {
+		this.targetGone = true;
+		for (const { rej, timer } of this.pending.values()) {
+			clearTimeout(timer);
+			rej(new Error(reason));
+		}
+		this.pending.clear();
 	}
 	_onMsg(text) {
 		let msg;
@@ -190,6 +219,10 @@ class CDP {
 			clearTimeout(timer);
 			this.pending.delete(msg.id);
 			msg.error ? rej(new Error(msg.error.message || JSON.stringify(msg.error))) : res(msg.result);
+		} else if (msg.method === "Inspector.targetCrashed" || msg.method === "Inspector.detached") {
+			this.disconnect(msg.method);
+		} else if (msg.method === "Fetch.requestPaused") {
+			this.onRequestPaused?.(msg.params);
 		} else if (msg.method === "Runtime.consoleAPICalled" && ["error", "assert"].includes(msg.params.type)) {
 			const args = (msg.params.args || []).map((a) => a.value != null ? String(a.value) : (a.description || a.type)).join(" ");
 			this.consoleErrors.push(args.slice(0, 300));
@@ -199,15 +232,21 @@ class CDP {
 		}
 	}
 	send(method, params = {}, timeout = 30000) {
+		if (!this.connected) return Promise.reject(new Error("CDP 页面连接已断开"));
 		return new Promise((res, rej) => {
 			const id = ++this.id;
-			const timer = setTimeout(() => { this.pending.delete(id); rej(new Error(`CDP 超时: ${method}`)); }, timeout);
+			const timer = setTimeout(() => {
+				this.pending.delete(id);
+				const error = new Error(`CDP 超时: ${method}`);
+				error.code = "CDP_TIMEOUT";
+				rej(error);
+			}, timeout);
 			this.pending.set(id, { res, rej, timer });
 			this.ws.send(JSON.stringify({ id, method, params }));
 		});
 	}
-	async eval(expression, awaitPromise = false) {
-		const r = await this.send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise });
+	async eval(expression, awaitPromise = false, timeout = 30000) {
+		const r = await this.send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise }, timeout);
 		if (r.exceptionDetails) {
 			const d = r.exceptionDetails;
 			throw new Error("页面执行异常: " + String((d.exception && d.exception.description) || d.text).slice(0, 500));
@@ -220,7 +259,9 @@ const cdp = new CDP(pageWs);
 await cdp.ready;
 await cdp.send("Runtime.enable");
 await cdp.send("Page.enable");
+await cdp.send("Inspector.enable");
 await cdp.send("Network.enable");
+const submissions = await blockComposerSubmissions(cdp, BASE);
 
 // ---------- 打开页面 + cookie ----------
 for (const pair of cookiePairs) {
@@ -230,57 +271,112 @@ for (const pair of cookiePairs) {
 	if (!ok.success) die(`cookie 设置失败: ${name}`);
 }
 log(`已注入 ${cookiePairs.length} 个 cookie`);
-await cdp.send("Page.navigate", { url: BASE });
-await sleep(2500);
-
 const INPAGE_SRC = fs.readFileSync(path.join(HERE, "inpage.js"), "utf8");
-async function ensureInpage() {
-	const v = await cdp.eval(INPAGE_SRC);
-	if (v !== "e2e-inpage-loaded") die("inpage 注入返回异常: " + v);
-}
-async function waitForComposer(timeoutMs = 30000) {
-	const t0 = Date.now();
-	while (Date.now() - t0 < timeoutMs) {
-		await dismissDialogs();
-		const st = await cdp.eval("(() => { var i = document.querySelector('[data-composer-input]'); return i ? { edit: i.getAttribute('contenteditable'), url: location.pathname } : null; })()");
-		if (st && st.edit === "true") return st;
-		await sleep(400);
+const TEST_WORKSPACE = process.env.DSH_CL_TEST_WORKSPACE || "dsharness-test";
+let preset;
+try {
+	preset = JSON.parse(process.env.DSH_CL_E2E_LOCALSTORAGE || "{}");
+	if (!preset || Array.isArray(preset) || typeof preset !== "object") throw new Error("expected object");
+} catch { die("DSH_CL_E2E_LOCALSTORAGE 必须是 JSON 对象"); }
+await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+	source: "if (location.origin === " + JSON.stringify(new URL(BASE).origin) + ") {\n" +
+		INPAGE_SRC + "\nwindow.__e2e.documentStamp = performance.timeOrigin;\n" +
+		"window.__e2e.configureBrowser(" + JSON.stringify(preset) + ");\n" + (clientOverride?.script || "") + "\n}",
+});
+
+async function waitForComposer(options, oldDocument = null) {
+	const probe = `(() => {
+		const e2e = window.__e2e;
+		const id = e2e?.documentStamp;
+		if (!id || id === ${JSON.stringify(oldDocument)}) return { reason: "等待新页面" };
+		if (document.readyState === "loading") return { reason: "等待页面载入" };
+		if (${clientOverride ? `window.__dshClE2eClient !== ${JSON.stringify(clientOverride.marker)}` : "false"}) return { reason: "等待当前工作区的 Composer Live 客户端" };
+		if (typeof window.__dshClDebug !== "function") {
+			const closed = e2e.dismissSafeDialog();
+			return { closed, reason: "等待 Composer Live 插件加载" };
+		}
+		if (!e2e.checkedBootPreferences || !e2e.browserIsolationReady()) {
+			e2e.configureBrowser(${JSON.stringify(preset)});
+			if (!e2e.browserIsolationReady()) return { failed: true, reason: "无法关闭布局同步或 AI 续写" };
+			e2e.checkedBootPreferences = true;
+			return { reason: "复核页面启动后的浏览器隔离设置" };
+		}
+		const state = e2e.testComposerState(${JSON.stringify(options)});
+		return { id, ...state };
+	})()`;
+	const deadline = Date.now() + 60000;
+	let reason = "等待页面", readyDocument = null, readySession = null, confirmations = 0;
+	while (Date.now() < deadline && cdp.connected) {
+		let state;
+		try {
+			// 轮询不在浏览器中挂起 Promise，页面重载导致旧上下文被回收时可以直接换一轮。
+			state = await cdp.eval(probe, false, 2000);
+		} catch (err) {
+			if (!cdp.connected || (err.code !== "CDP_TIMEOUT"
+				&& !/context.*(destroyed|not found)|cannot find.*context|target navigated/i.test(err.message))) throw err;
+			reason = `等待新页面或浏览器恢复响应（${err.message}）`;
+		}
+		if (state?.closed) log("关闭弹窗: " + state.closed);
+		if (state?.failed) throw new Error(state.reason);
+		if (state?.reason) reason = state.reason;
+		if (state?.ready) {
+			if (readyDocument !== state.id || readySession !== state.sessionId) {
+				readyDocument = state.id;
+				readySession = state.sessionId;
+				confirmations = 0;
+			}
+			if (++confirmations >= 3) return state;
+		} else confirmations = 0;
+		await sleep(350);
 	}
-	// 失败截图留档
-	try {
-		const shot = await cdp.send("Page.captureScreenshot", { format: "png" });
-		const f = path.join(HERE, `fail-composer-${Date.now()}.png`);
-		fs.writeFileSync(f, Buffer.from(shot.data, "base64"));
-		die(`30s 等不到可编辑输入框（cookie 失效或落在工作区选择页？截图: ${f}）`);
-	} catch { die("30s 等不到可编辑输入框（cookie 失效或落在工作区选择页？）"); }
+	if (!cdp.connected) throw new Error("等待输入框时 CDP 页面连接已断开");
+	throw new Error(`60 秒内未等到可编辑的测试输入框（${reason}）`);
 }
 
-/** 关闭页面上开着的 modal 弹窗（0.2.0 对新 profile 首访弹「预览版说明」等 onboarding）。
- * modal dialog 的焦点陷阱会把 input.focus()/execCommand/点击全部困住——020 基线
- * 11 个失败全是它导致的环境伪影（2026-10-01 定位）。幂等，无弹窗时静默通过。 */
-async function dismissDialogs() {
-	for (let i = 0; i < 3; i++) {
-		const found = await cdp.eval(`(() => {
-			const dlgs = document.querySelectorAll('dialog[open], [role="dialog"][aria-modal="true"]');
-			for (const d of dlgs) {
-				if (!d.getClientRects().length) continue; // 不可见
-				const btns = Array.from(d.querySelectorAll('button')).filter((b) => b.getClientRects().length);
-				const primary = btns.find((b) => /continue|继续|开始|got it|知道了|明白|ok|close|关闭/i.test((b.textContent || "") + " " + (b.getAttribute("aria-label") || "")))
-					|| btns[btns.length - 1]; // primary 习惯在右下
-				if (primary) { primary.click(); return "clicked:「" + String(primary.textContent || "").trim().slice(0, 24) + "」"; }
-			}
-			return "";
-		})()`);
-		if (!found) return;
-		log("关闭弹窗: " + found);
-		await sleep(900);
-	}
+const navigation = await cdp.send("Page.navigate", { url: BASE });
+if (navigation.errorText) die("打开测试页面失败：" + navigation.errorText);
+let firstPage;
+try {
+	firstPage = await waitForComposer({ workspace: TEST_WORKSPACE, requireEmpty: true, pinWorkspace: true, freshWorkspaceSession: true });
+} catch (err) { die(err.message); }
+const testSession = firstPage.sessionId;
+if (submissions.blocked.length) die("启动预检意外尝试提交或更新队列，请求已拦截");
+log(`测试工作区「${TEST_WORKSPACE}」的空白会话就绪，已锁定该会话`);
+if (clientOverride) log(`独立测试页面已加载工作区客户端（SHA-256 ${clientOverride.marker}）`);
+
+async function clearTestDraft() {
+	const result = await cdp.eval(`(() => {
+		const e2e = window.__e2e;
+		return e2e?.currentSessionId() === ${JSON.stringify(testSession)} && e2e.draftStatus()
+			? e2e.clearDraft() : null;
+	})()`);
+	if (!result?.ok) throw new Error("测试会话已切换或输入框不可编辑，未清理草稿");
 }
-await waitForComposer();
-await ensureInpage();
-const dbgOk = await cdp.eval("typeof window.__dshClDebug === 'function'");
-if (!dbgOk) die("页面无 __dshClDebug（插件未激活或部署的是旧版——先 --with-deploy）");
-log("输入框就绪，插件调试钩子在位");
+
+async function draftBeforeReload(expected) {
+	const deadline = Date.now() + 10000;
+	let reason = "尚未读取到可编辑草稿";
+	while (Date.now() < deadline) {
+		const snapshot = await cdp.eval(`(() => {
+			const e2e = window.__e2e;
+			const draft = e2e.draftCheckpoint();
+			return draft && { ...draft, documentStamp: e2e.documentStamp };
+		})()`);
+		if (snapshot && snapshot.sessionId !== testSession) throw new Error("刷新前会话已切换");
+		if (snapshot) {
+			if (!snapshot.src || (expected != null && snapshot.src !== expected)) {
+				reason = "注入后的原文不完整（实际 " + snapshot.src.length + " 字符）";
+			} else if (snapshot.persisted !== snapshot.src) {
+				reason = "浏览器保存的草稿与输入框原文不同（输入框 " + snapshot.src.length
+					+ " 字符，已保存 " + (snapshot.persisted?.length ?? 0) + " 字符）";
+			} else {
+				return snapshot;
+			}
+		}
+		await sleep(250);
+	}
+	throw new Error("刷新前草稿未就绪：" + reason);
+}
 
 // ---------- 稳定等待 ----------
 async function waitStable(timeoutMs = 10000) {
@@ -322,6 +418,7 @@ async function cdpOp(o) {
 	}
 	if (o.type === "cdpKey") {
 		const keyName = String(o.key || "").toLowerCase();
+		if (keyName === "enter" && !o.shift) return { ok: false, got: "测试换行请使用 Shift+Enter" };
 		const vk = o.vk || VK[keyName] || (keyName.length === 1 ? keyName.toUpperCase().charCodeAt(0) : 0);
 		const modifiers = (o.ctrl ? 2 : 0) | (o.alt ? 1 : 0) | (o.shift ? 8 : 0) | (o.meta ? 4 : 0);
 		const ev = { key: String(o.key || ""), code: o.code || (keyName.length === 1 ? "Key" + keyName.toUpperCase() : keyName), windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk, modifiers };
@@ -442,25 +539,30 @@ log(`\n======== E2E 开始：${todo.length} 个场景 ========\n`);
 const results = [];
 let browserDead = false;
 async function runOnce(sc) {
+	submissions.setStage(sc.name);
 	const row = { name: sc.name, group: sc.group, focus: sc.focus || "", ok: true, invs: {}, injects: [], unstable: false, error: null };
 	try {
 		const cMark = cdp.consoleErrors.length;
 		// 视口控制：场景声明 viewport 则设置（窄视口软折行等），否则恢复默认
 		if (sc.viewport) await cdp.send("Emulation.setDeviceMetricsOverride", { width: sc.viewport.width, height: sc.viewport.height, deviceScaleFactor: 1, mobile: false });
 		else await cdp.send("Emulation.clearDeviceMetricsOverride");
-		await cdp.eval("window.__e2e.clearDraft()");
+		await clearTestDraft();
 		await sleep(200);
 		// 双保险：paste 通道等场景的官方异步处理可能让首次 clearDraft 落空（Q1 全套跑
 		// 实测 534 字残留）——投影非空再清一次，仍非空则标错（场景起点必须干净）
 		const leftLen = await cdp.eval("(function(){try{return window.__e2e.snapshot().srcLen}catch(e){return -1}})()");
 		if (leftLen > 0) {
-			await cdp.eval("window.__e2e.clearDraft()");
+			await clearTestDraft();
 			await sleep(250);
 		}
 		if (!(await waitStable())) row.unstable = true;
 
-		for (const step of normSteps(sc)) {
-			const inj = await cdp.eval(`window.__e2e.inject(${JSON.stringify({ channel: step.channel, text: step.text ? step.text() : "", html: step.html, caretProjOff: step.caretProjOff })})`);
+		const inputs = normSteps(sc).map((step) => ({ ...step, text: step.text ? step.text() : "" }));
+		for (const step of inputs) {
+			const inj = await cdp.eval(`(() => {
+				if (window.__e2e.currentSessionId() !== ${JSON.stringify(testSession)}) return { ok: false, error: "测试会话已切换" };
+				return window.__e2e.inject(${JSON.stringify(step)});
+			})()`);
 			row.injects.push(inj);
 			if (!inj || !inj.ok) { row.ok = false; row.error = "注入失败: " + JSON.stringify(inj); break; }
 			await waitStable(6000);
@@ -468,10 +570,14 @@ async function runOnce(sc) {
 		if (row.error) return row;
 
 		if (sc.refresh) {
-			await cdp.send("Page.reload");
-			await sleep(2000);
-			await waitForComposer();
-			await ensureInpage();
+			const rawInput = inputs.length === 1 && inputs[0].channel === "bi-text" ? inputs[0].text : null;
+			const before = await draftBeforeReload(rawInput);
+			try { await cdp.send("Page.reload", {}, 5000); } catch (err) {
+				// 命令可能已经发到 Chrome；新页面的标记决定重载是否完成。
+				if (err.code !== "CDP_TIMEOUT" || !cdp.connected) throw err;
+			}
+			await waitForComposer({ sessionId: testSession, expectedDraft: before.src }, before.documentStamp);
+			row.refresh = { sameSession: true, originalLength: before.src.length, restoredExactly: true };
 		}
 		// 注入后改视口（resize 重渲染路径）：改完重稳定再校验
 		if (sc.resizeAfter) {
@@ -520,9 +626,19 @@ async function runOnce(sc) {
 	} catch (e) {
 		row.ok = false;
 		row.error = String(e.message || e).slice(0, 300);
-		if (/CDP|WebSocket/i.test(row.error)) browserDead = true;
+		if (!cdp.connected) browserDead = true;
 		return row;
+	} finally {
+		markBlockedSubmissions(row);
 	}
+}
+
+function markBlockedSubmissions(row) {
+	const attempts = submissions.blocked.filter(({ stage }) => stage === row.name);
+	if (!attempts.length) return;
+	row.ok = false;
+	row.unexpectedSubmissions = attempts.length;
+	row.error = `拦截到 ${attempts.length} 次意外请求（${[...new Set(attempts.map(({ path }) => path))].join("、")}）`;
 }
 
 for (const sc of todo) {
@@ -535,12 +651,14 @@ for (const sc of todo) {
 		continue;
 	}
 	let row = await runOnce(sc);
-	if (!row.ok && !browserDead) {
+	if (!row.ok && !row.unexpectedSubmissions && !browserDead) {
 		// flaky 竞态重试一次（官方草稿恢复竞态造成的场景间残留等——Q1/U7 全套跑实测单跑
 		// 正常；确定性 bug 重跑仍红，不会掩盖真问题），重试结果覆盖并标记
-		log(`  [retry] ${sc.name} 首跑失败，重试一次`);
+		const firstError = row.error;
+		log(`  [retry] ${sc.name} 首跑失败，重试一次${firstError ? "：" + firstError : ""}`);
 		row = await runOnce(sc);
 		row.retried = true;
+		if (firstError) row.firstError = firstError;
 	}
 	results.push(row);
 	logLine(row);
@@ -561,10 +679,29 @@ function logLine(row) {
 	}
 }
 
-// 收尾：清空草稿（恢复原状；全程未派发 Enter，未发送任何内容）
-if (!browserDead) { try { await cdp.eval("window.__e2e.clearDraft()"); } catch { /* 尽力 */ } }
+// 宿主异步保存草稿，等编辑器和本地副本都清空再关测试浏览器。
+submissions.setStage("收尾");
+let cleanup;
+try {
+	cleanup = browserDead ? { ok: false, reason: "浏览器连接已断开" }
+		: await cdp.eval(`window.__e2e.clearPersistedTestDraft(${JSON.stringify(testSession)})`, true);
+} catch (error) {
+	cleanup = { ok: false, reason: error.message };
+}
+if (cleanup?.ok) log("已确认测试输入框和本地保存的草稿均为空。");
+else log("清理测试草稿未完成：" + (cleanup?.reason || "未返回结果"));
+
+if (!opt.keepBrowser) {
+	if (cdp.connected) await cdp.send("Browser.close", {}, 1500).catch(() => {});
+	if (chrome.exitCode == null && chrome.signalCode == null) {
+		await Promise.race([new Promise((resolve) => chrome.once("exit", resolve)), sleep(2000)]);
+	}
+	if (chrome.exitCode == null && chrome.signalCode == null) { try { chrome.kill(); } catch { /* 已退 */ } }
+}
 
 // ---------- 报告 ----------
+for (const row of results) markBlockedSubmissions(row);
+if (submissions.blocked.length) log(`共拦截 ${submissions.blocked.length} 次意外请求，明细见 ${T.report}。`);
 const pass = results.filter((r) => r.ok).length;
 const fail = results.length - pass;
 const byInv = {};
@@ -574,8 +711,9 @@ for (const r of results) for (const [k, v] of Object.entries(r.invs)) {
 	byInv[k].push(r.name);
 }
 const report = {
-	meta: { time: new Date().toISOString(), pluginVersion: srcVer, target: targetKey, port: PORT, total: results.length, pass, fail, headed: opt.headed },
+	meta: { time: new Date().toISOString(), pluginVersion: srcVer, clientSha256: clientOverride?.marker, target: targetKey, port: PORT, total: results.length, pass, fail, headed: opt.headed, cleanup },
 	byInv,
+	blockedSubmissions: submissions.blocked,
 	results,
 };
 fs.writeFileSync(path.join(HERE, T.report), JSON.stringify(report, null, 2));
@@ -585,6 +723,5 @@ if (fail) {
 	for (const [k, names] of Object.entries(byInv)) log(`  ${k}: ${names.length} 个场景（${names.slice(0, 5).join(", ")}${names.length > 5 ? "…" : ""}）`);
 	log(`明细见 ${path.join(HERE, T.report)}`);
 }
-if (!opt.keepBrowser) { try { chrome.kill(); } catch { /* 已退 */ } }
-process.exitCode = fail ? 1 : 0;
+process.exitCode = fail || !cleanup?.ok || submissions.blocked.length ? 1 : 0;
 // 不 process.exit（detached/spawn 环境下强退有 libuv 句柄断言噪音——deploy.mjs 同款经验）

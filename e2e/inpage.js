@@ -23,6 +23,188 @@
 		return { card: card, input: input, ov: card.querySelector(OV_SEL) };
 	}
 
+	// These preferences must be in place before the application starts.
+	function configureBrowser(preset) {
+		Object.entries(preset || {}).forEach(function (entry) { localStorage.setItem(entry[0], entry[1]); });
+		localStorage.setItem("dsh.sidebar-organizer.cross-window.v1", "0");
+		var key = "dsh-prompt-history.prefs";
+		var prefs;
+		try { prefs = JSON.parse(localStorage.getItem(key) || "{}"); } catch (err) { prefs = {}; }
+		prefs = Object.assign({}, prefs, { aiCompletion: false });
+		localStorage.setItem(key, JSON.stringify(prefs));
+	}
+
+	function browserIsolationReady() {
+		try {
+			return localStorage.getItem("dsh.sidebar-organizer.cross-window.v1") === "0"
+				&& JSON.parse(localStorage.getItem("dsh-prompt-history.prefs")).aiCompletion === false;
+		} catch (err) { return false; }
+	}
+
+	function isVisible(el) {
+		return el.getClientRects().length > 0 && getComputedStyle(el).visibility === "visible";
+	}
+
+	// null: no modal, empty string: a modal without an allowlisted exit.
+	function dismissSafeDialog() {
+		var dialogs = [...document.querySelectorAll('dialog[open], [role="dialog"][aria-modal="true"], [role="alertdialog"][aria-modal="true"]')].filter(isVisible);
+		var dialog = dialogs[dialogs.length - 1];
+		if (!dialog) return null;
+		var allow = /^(跳过向导|跳过|稍后|关闭|✕|×|✖|skip (?:the )?(?:onboarding|tour|wizard)|skip|later|not now|close|dismiss|x)$/i;
+		for (var b of dialog.querySelectorAll('button, [role="button"]')) {
+			if (!isVisible(b) || b.disabled || b.getAttribute("aria-disabled") === "true") continue;
+			var label = (b.getAttribute("aria-label") || b.textContent || "").trim().replace(/\s+/g, " ");
+			if (!allow.test(label)) continue;
+			b.click();
+			return label;
+		}
+		return "";
+	}
+
+	function workspacePicker() {
+		return [...document.querySelectorAll('button[aria-haspopup="menu"]')].find(function (el) {
+			return isVisible(el) && /^(选择(?:一个)?工作区|choose (?:a )?workspace|select (?:a )?workspace)$/i
+				.test((el.getAttribute("aria-label") || el.textContent || "").trim());
+		});
+	}
+
+	function enterTestWorkspace(name, requireWorkspace) {
+		var ci = getCardInput();
+		if (!requireWorkspace && ci && ci.input.isContentEditable) return "ready";
+		var matches = [...document.querySelectorAll('[role="menuitem"], [role="menuitemradio"], [role="option"]')]
+			.filter(function (el) {
+				return isVisible(el) && el.getAttribute("aria-disabled") !== "true" && !el.disabled
+					&& ((el.getAttribute("aria-label") || "").trim() === name || (el.textContent || "").trim() === name);
+			});
+		if (matches.length === 1) { matches[0].click(); return "selected"; }
+		if (matches.length > 1) return "ambiguous";
+		var trigger = (ci && ci.input.matches('[aria-haspopup="menu"]') && ci.input) || workspacePicker();
+		if (!trigger) return "waiting";
+		if (trigger.getAttribute("aria-expanded") === "true") return "menu-open";
+		if (!trigger.__e2eWorkspaceRequested) {
+			trigger.__e2eWorkspaceRequested = true;
+			trigger.click();
+			return "opened";
+		}
+		return "waiting";
+	}
+
+	function currentSessionId() {
+		try {
+			var session = JSON.parse(localStorage.getItem("dsh.sessions.current") || "{}");
+			return typeof session?.sessionId === "string" && session.sessionId ? session.sessionId : null;
+		} catch (err) { return null; }
+	}
+
+	function readLocalDraft(sessionId) {
+		try {
+			var stored = JSON.parse(localStorage.getItem("dsh.conversation." + sessionId) || "{}");
+			if (typeof stored?.draft === "string") return stored.draft;
+			return typeof stored?.draft?.text === "string" ? stored.draft.text : null;
+		} catch (err) { return null; }
+	}
+
+	function draftCheckpoint() {
+		var ci = getCardInput();
+		var sessionId = currentSessionId();
+		if (!ci || !ci.input.isContentEditable || !sessionId) return null;
+		return { sessionId: sessionId, src: indProject(buildIndAnchors(ci.input)), persisted: readLocalDraft(sessionId) };
+	}
+
+	var workspaceRequest;
+	function requestWorkspaceSession(name, oldSessionId) {
+		var labels = ["在“" + name + "”中新建会话", "New session in " + name];
+		var buttons = [...document.querySelectorAll("button[aria-label]")].filter(function (el) {
+			return isVisible(el) && !el.disabled && labels.includes(el.getAttribute("aria-label"));
+		});
+		if (buttons.length > 1) return "ambiguous";
+		if (buttons.length === 1) {
+			var button = buttons[0];
+			if (!button.__e2eWorkspaceRequested) {
+				button.__e2eWorkspaceRequested = true;
+				workspaceRequest = { name: name, oldSessionId: oldSessionId };
+				button.click();
+			}
+			return "opening";
+		}
+		var result = enterTestWorkspace(name, true);
+		if (result === "selected") workspaceRequest = { name: name, oldSessionId: oldSessionId };
+		return result;
+	}
+
+	function draftStatus() {
+		var ci = getCardInput();
+		if (!ci || !ci.input.isContentEditable || !isVisible(ci.input)) return null;
+		var attachments = ci.card.querySelector('[role="group"][class*="_rail"]');
+		return { length: indProject(buildIndAnchors(ci.input)).length,
+			attachments: attachments ? attachments.children.length : attachCount(ci) };
+	}
+
+	function testComposerState(options) {
+		if (!browserIsolationReady()) {
+			return { failed: true, reason: "测试浏览器未关闭布局同步或 AI 续写" };
+		}
+		var dialog = dismissSafeDialog();
+		if (dialog !== null) {
+			return { closed: dialog, reason: dialog ? "等待弹窗关闭" : "有弹窗未提供安全的关闭或跳过按钮" };
+		}
+		var draft = draftStatus();
+		var sessionId = currentSessionId();
+		if (draft && options.requireEmpty && (draft.length || draft.attachments)) {
+			return { failed: true, reason: "输入框已有草稿或附件，测试已停止" };
+		}
+		if (options.sessionId) {
+			if (sessionId !== options.sessionId) return { reason: "刷新后尚未恢复同一测试会话" };
+			if (!draft) return { reason: "测试会话的输入框尚不可编辑" };
+			var checkpoint = draftCheckpoint();
+			if (typeof options.expectedDraft === "string" && checkpoint?.src !== options.expectedDraft) {
+				return { reason: "刷新后原文未完整恢复（期望 " + options.expectedDraft.length + " 字符，实际 " + draft.length + " 字符）" };
+			}
+			return { ready: true, sessionId: sessionId };
+		}
+		if (options.pinWorkspace) {
+			var picker = workspacePicker();
+			var specificallyRequested = workspaceRequest?.name === options.workspace;
+			var changing = specificallyRequested && workspaceRequest.oldSessionId === sessionId;
+			var needsNewSession = options.freshWorkspaceSession && !specificallyRequested;
+			if (draft && sessionId && picker?.textContent.trim() === options.workspace && !changing && !needsNewSession) {
+				var hasChat = document.querySelector('[data-chat-flow-kind], [data-composer-card] [aria-label="停止生成"], [data-composer-card] [aria-label="Stop generating"]');
+				if (hasChat) return { failed: true, reason: "当前会话已有消息或正在运行，测试已停止" };
+				return { ready: true, sessionId: sessionId };
+			}
+			// A labelled Hero is the workspace's persisted, unsent Session. Allow the
+			// official navigation to finish updating its selected Session id first.
+			if (picker?.textContent.trim() === options.workspace && !needsNewSession) return { reason: "等待测试工作区的空白会话" };
+			var requested = requestWorkspaceSession(options.workspace, needsNewSession || draft ? sessionId : null);
+			if (requested === "ambiguous") return { failed: true, reason: "多个工作区同名，无法确认测试工作区" };
+			return { reason: requested === "menu-open"
+				? "在选单中找不到指定测试工作区「" + options.workspace + "」"
+				: "等待测试工作区「" + options.workspace + "」的空白会话" };
+		}
+		if (draft) {
+			return { ready: true, sessionId: sessionId };
+		}
+		var status = enterTestWorkspace(options.workspace);
+		if (status === "ambiguous") return { failed: true, reason: "多个工作区同名，无法确认测试工作区" };
+		return { reason: status === "menu-open" ? "在选单中找不到指定测试工作区「" + options.workspace + "」" : "等不到可编辑输入框" };
+	}
+
+	async function waitForTestComposer(options) {
+		var deadline = Date.now() + 25000;
+		var ready = 0, reason = "";
+		var closed = [];
+		while (Date.now() < deadline) {
+			var state = testComposerState(options);
+			if (state.failed) return { ok: false, reason: state.reason, closed: closed };
+			if (state.ready && ++ready >= 3) return { ok: true, closed: closed, sessionId: state.sessionId };
+			if (!state.ready) ready = 0;
+			if (state.closed) closed.push(state.closed);
+			reason = state.reason;
+			await new Promise(function (resolve) { setTimeout(resolve, 350); });
+		}
+		return { ok: false, reason: reason || "等不到可编辑输入框", closed: closed };
+	}
+
 	// ---------- 独立锚表 / 投影（buildAnchors + anchorsText 同构复刻） ----------
 	function buildIndAnchors(input) {
 		var anchors = [];
@@ -153,16 +335,25 @@
 		var chars = [];
 		var emptySegs = 0;
 		var range = document.createRange();
-		for (var si = 0; si < segs.length; si++) {
-			var tn = segs[si].firstChild; // 段内容是单个文本节点（renderCharOverlay 纯文本 + escapeHtml）
-			if (!tn || tn.nodeType !== 3 || !tn.nodeValue) { emptySegs++; continue; }
-			var val = tn.nodeValue;
-			for (var i = 0; i < val.length; i++) {
-				range.setStart(tn, i);
-				range.setEnd(tn, i + 1);
-				var r = range.getBoundingClientRect();
-				chars.push({ ch: val.charAt(i), x: r ? r.left : 0, y: r ? r.top : 0, w: r ? r.width : 0, h: r ? r.height : 0 });
+		// The italic skew only changes the paint bounds. Measure the layout box
+		// underneath it, then restore the paint style before the browser draws.
+		var slanted = [...segs].filter(function (el) { return el.classList.contains("dsh-cl-em"); });
+		var transforms = slanted.map(function (el) { return el.style.transform; });
+		try {
+			slanted.forEach(function (el) { el.style.transform = "none"; });
+			for (var si = 0; si < segs.length; si++) {
+				var tn = segs[si].firstChild; // 段内容是单个文本节点（renderCharOverlay 纯文本 + escapeHtml）
+				if (!tn || tn.nodeType !== 3 || !tn.nodeValue) { emptySegs++; continue; }
+				var val = tn.nodeValue;
+				for (var i = 0; i < val.length; i++) {
+					range.setStart(tn, i);
+					range.setEnd(tn, i + 1);
+					var r = range.getBoundingClientRect();
+					chars.push({ ch: val.charAt(i), x: r ? r.left : 0, y: r ? r.top : 0, w: r ? r.width : 0, h: r ? r.height : 0 });
+				}
 			}
+		} finally {
+			slanted.forEach(function (el, index) { el.style.transform = transforms[index]; });
 		}
 		return { chars: chars, segCount: segs.length, emptySegs: emptySegs };
 	}
@@ -250,6 +441,28 @@
 		return { ok: true };
 	}
 
+	async function clearPersistedTestDraft(sessionId) {
+		if (!sessionId || currentSessionId() !== sessionId || !draftStatus()) {
+			return { ok: false, reason: "测试会话已切换或输入框不可编辑，未清理草稿" };
+		}
+		const cleared = clearDraft();
+		if (!cleared.ok) return { ok: false, reason: "未能清理测试草稿" };
+		let reason = "等不到清空的测试输入框";
+		const deadline = Date.now() + 8000;
+		while (Date.now() < deadline) {
+			if (currentSessionId() !== sessionId) return { ok: false, reason: "测试会话已切换，无法确认清理结果" };
+			const draft = draftCheckpoint();
+			const status = draftStatus();
+			if (draft && status) {
+				const savedLength = draft.persisted?.length || 0;
+				if (!draft.src.length && !savedLength && !status.attachments) return { ok: true };
+				reason = `输入框剩余 ${draft.src.length} 字符，已保存草稿剩余 ${savedLength} 字符，附件 ${status.attachments} 个`;
+			}
+			await new Promise((resolve) => setTimeout(resolve, 100));
+		}
+		return { ok: false, reason };
+	}
+
 	/** 场景后置操作。o.type:
 	 *   "type"         在光标处打字（execCommand insertText）
 	 *   "typeChars"    逐字符 execCommand insertText——每字符一次 beforeinput/Lexical
@@ -331,6 +544,31 @@
 			}
 		} else if (o.type === "caret") {
 			setSelCollapsed(input, anchors, clamp(o.off));
+		} else if (o.type === "scrollEditor") {
+			const scroll = ci.card.querySelector("[data-input-scroll]");
+			if (!scroll || scroll.scrollHeight - scroll.clientHeight < 64) return { ok: false, got: "测试输入框未形成滚动区域" };
+			const before = scroll.scrollTop;
+			scroll.scrollTop = before >= 64 ? before - 64 : before + 64;
+			if (Math.abs(before - scroll.scrollTop) < 32) return { ok: false, got: "输入框未滚过一行" };
+		} else if (o.type === "expectPaintedBlocks") {
+			const overlay = ci.card.querySelector(OV_SEL);
+			if (!overlay || getComputedStyle(overlay).visibility !== "visible") return { ok: false, got: "未进入原生选区绘制" };
+			const { chars } = measureEditor(anchors);
+			for (const { selector, from, to, part } of o.blocks) {
+				const el = overlay.querySelector(selector);
+				const text = chars.filter(ch => ch.line >= from && ch.line <= to && ch.h > 0);
+				if (!el || !text.length) return { ok: false, got: "找不到背景或对应的原文 " + selector };
+				const box = el.getBoundingClientRect();
+				const top = Math.min(...text.map(ch => ch.y));
+				const bottom = Math.max(...text.map(ch => ch.y + ch.h));
+				const errors = part === "label" ? [box.top - top] : part === "rule" ? [
+					(box.top + box.bottom - top - bottom) / 2
+				] : [box.top - top, box.bottom - bottom];
+				// 背景比字面略高，容许块的内边距；整行漂移一定超出此范围。
+				if (!box.width || !box.height || errors.some(delta => Math.abs(delta) > 5)) {
+					return { ok: false, got: selector + " 与原文的纵向偏差（px） " + errors.map(v => v.toFixed(1)).join(", ") };
+				}
+			}
 		} else if (o.type === "expectRows") {
 			// v0.4.0 行级差量：行容器数必须与投影行数一致（槽位收缩/DOM 序对齐的
 			// 直接断言——经 __dshClDebug 的 rows/lineCount 只读字段）。
@@ -469,25 +707,30 @@
 				return { ok: false, got: "anchor=" + aE + " focus=" + fE + " 期望 [" + clamp(o.from) + "," + clamp(o.to) + "]" };
 			}
 		} else if (o.type === "stressWrap") {
-			// 时序竞争探测器（2026-10-24）：注入→选区→格式键→比对，重复 N 轮 + 双重断言：
-			// ① 文本精确比对（最终语义）；② execCommand 时刻选区断言（与帧相位无关的
-			// 确定性检查——applyWrapAction 的光标恢复若在插入前执行，execCommand 看到的
-			// 选区会是 [from, from+insert.length) 而非 [from,to)，无论当时帧相位如何）。
-			// 一次性挂 execCommand 探针（透明记录，不改变行为）：
-			if (!window.__e2eEcWrapped) {
-				window.__e2eEcWrapped = true;
+			// 每轮核对格式化只提交一次，且在写入当刻仍使用原选区。探针覆盖
+			// execCommand 和发给 DSH 粘贴管线的内部事件，记录发生在处理写入之前。
+			if (!window.__e2eWrapProbeReady) {
+				window.__e2eWrapProbeReady = true;
+				var recordWrapEdit = function (channel, value) {
+					if (!window.__e2eWrapEdits) return;
+					var inp = document.querySelector("[data-composer-input]");
+					var selection = window.getSelection();
+					if (!inp || !selection.rangeCount || !inp.contains(selection.anchorNode) || !inp.contains(selection.focusNode)) return;
+					var editAnchors = buildIndAnchors(inp);
+					window.__e2eWrapEdits.push({
+						channel: channel, text: value,
+						anchor: projOffsetOf(inp, editAnchors, selection.anchorNode, selection.anchorOffset),
+						focus: projOffsetOf(inp, editAnchors, selection.focusNode, selection.focusOffset)
+					});
+				};
 				var origEc = document.execCommand.bind(document);
 				document.execCommand = function (cmd, ui, val) {
-					try {
-						var inp = document.querySelector("[data-composer-input]");
-						var sE = window.getSelection();
-						if (inp && sE.rangeCount && inp.contains(sE.anchorNode) && inp.contains(sE.focusNode)) {
-							var anE = buildIndAnchors(inp);
-							window.__e2eEcSel = { cmd: cmd, val: String(val == null ? "" : val), anchor: projOffsetOf(inp, anE, sE.anchorNode, sE.anchorOffset), focus: projOffsetOf(inp, anE, sE.focusNode, sE.focusOffset) };
-						}
-					} catch (eE) { /* 探针只观测 */ }
+					if (cmd === "insertText") recordWrapEdit("execCommand", String(val == null ? "" : val));
 					return origEc(cmd, ui, val);
 				};
+				window.addEventListener("paste", function (event) {
+					if (event.__dshClSynthetic) recordWrapEdit("paste", event.clipboardData.getData("text/plain"));
+				}, true);
 			}
 			var rounds = o.rounds || 10;
 			var base = String(o.text || "");
@@ -531,17 +774,20 @@
 				rr2.setEnd(rb2.startContainer, rb2.startOffset);
 				s2.addRange(rr2);
 				await new Promise(function (r) { setTimeout(r, (ri * 37) % 80); }); // 帧相位扫描
-				window.__e2eEcSel = null;
+				window.__e2eWrapEdits = [];
 				input.dispatchEvent(new KeyboardEvent("keydown", { key: keyChar, code: "Key" + keyChar.toUpperCase(), bubbles: true, cancelable: true, ctrlKey: true }));
 				await new Promise(function (r) { setTimeout(r, 480); });
-				var ecS = window.__e2eEcSel;
-				if (ecS && ecS.val === wantInsert) {
-					// 行内路径走 execCommand 替换选区——执行时刻选区必须是原选区 [from,to)
-					//（collapsed 意味选区已被外层逻辑改动，插入语义已漂移）
-					var ea = Math.min(ecS.anchor, ecS.focus), ef = Math.max(ecS.anchor, ecS.focus);
-					if (ea !== from || ef !== to) {
-						return { ok: false, got: "第 " + (ri + 1) + "/" + rounds + " 轮 execCommand 时刻选区 [" + ea + "," + ef + ") ≠ 原选区 [" + from + "," + to + ")（插入前选区被光标恢复步骤改写=时序 bug）" };
-					}
+				var edits = window.__e2eWrapEdits;
+				window.__e2eWrapEdits = null;
+				if (edits.length !== 1 || edits[0].text !== wantInsert) {
+					hbAlive = false;
+					return { ok: false, got: "第 " + (ri + 1) + "/" + rounds + " 轮未观察到一次完整的格式写入，记录到 " + edits.length + " 次" };
+				}
+				var recorded = edits[0];
+				var ea = Math.min(recorded.anchor, recorded.focus), ef = Math.max(recorded.anchor, recorded.focus);
+				if (ea !== from || ef !== to) {
+					hbAlive = false;
+					return { ok: false, got: "第 " + (ri + 1) + "/" + rounds + " 轮 " + recorded.channel + " 写入时选区 [" + ea + "," + ef + ") ≠ 原选区 [" + from + "," + to + ")" };
 				}
 				var got = indProject(buildIndAnchors(input));
 				if (got !== want) {
@@ -1089,8 +1335,18 @@
 	}
 
 	window.__e2e = {
+		configureBrowser: configureBrowser,
+		browserIsolationReady: browserIsolationReady,
+		dismissSafeDialog: dismissSafeDialog,
+		enterTestWorkspace: enterTestWorkspace,
+		draftStatus: draftStatus,
+		draftCheckpoint: draftCheckpoint,
+		currentSessionId: currentSessionId,
+		testComposerState: testComposerState,
+		waitForTestComposer: waitForTestComposer,
 		inject: inject,
 		clearDraft: clearDraft,
+		clearPersistedTestDraft: clearPersistedTestDraft,
 		op: op,
 		snapshot: snapshot,
 		verify: verify,

@@ -7,7 +7,7 @@
 //      背景/围栏隐藏/语法高亮/语言标签 + 标题/引用/列表/表格块级视觉
 //   2. 代码块体验：``` 行 Enter/Shift+Enter 自动补全「块内空行+闭合围栏+块后
 //      空行」的封闭块（光标落块内）、块内 Tab 两空格缩进、块内最后行 ↓ 直接
-//      跳出到块后普通行、整框等宽（含块期间）
+//      跳出到块后普通行；代码块使用局部等宽字体
 //   3. 格式工具栏：常驻顶条（B/I/code/link/list/block + 展开）+ 选区浮动条
 //   4. 70vh 展开写作区
 //   5. 大段粘贴自动包代码块（>8 行且像代码；中文长文不误伤）
@@ -25,10 +25,10 @@
 //     + 首行动态 top 偏移（签名守卫，仅布局变化时测量）
 //   - 数据源：直接读编辑器 DOM 产出「投影文本」（br/p=换行、chip=￼）——零服务
 //     依赖，不碰 conversation/sessions API；光标/选区 offset 互查基于锚表
-//   - 插入：单行走 execCommand insertText、多行走合成 beforeinput 事件序列
-//     （都要 setTimeout 延后；详见 insertInline 注释的四个实测坑）
-//   - 等宽整框：文档含已闭合代码块期间，编辑器整框 + 渲染全段同步切等宽合成栈
-//     （v0.1.x 同策略；行级等宽对大段粘贴的「单文本锚跨多行」形态物理不可行）
+//   - 插入：单行沿用 execCommand；光标处补多行走 beforeinput；格式化选区和改写粘贴
+//     走官方粘贴通道。写入和恢复光标前均检查草稿与用户的新操作。
+//   - 阅读排版：语义节点记录原文起止位置，点击、选择与编辑交回原生输入框。
+//     中文组字和跨行选区使用原生绘制，同一文字宿主混有代码和正文时用正文字体。
 //   - 候选菜单让行：[data-trigger-menu]/[role="listbox"] 存在或 data-phase≠plain
 //     时，Enter/Tab/Esc/粘贴一律放行归官方
 window.__ModuleLoader__.load({
@@ -50,9 +50,8 @@ window.__ModuleLoader__.load({
 		const HOST = "dsh-cl-host";
 		/** 含 chip 的编辑器段落 class（恢复官方显示）。 */
 		const KEEP = "dsh-cl-keep";
-		/** 等宽整框 class（挂在 [data-composer-input]）：文档含已闭合代码块期间整框切
-		 * 等宽合成栈（v0.1.x 同策略；行级等宽对「字面 \n」单锚形态物理不可行）。 */
-		const MONO_ALL = "dsh-cl-mono-all";
+		/** 等宽 class 只用于全部文字都属于代码块的现有编辑器节点。 */
+		const MONO = "dsh-cl-mono";
 		/** 自建实时渲染层 class。 */
 		const LIVE = "dsh-cl-live";
 		/** 哨兵 class（读继承字体链）。 */
@@ -74,9 +73,6 @@ window.__ModuleLoader__.load({
 		const TEXT_REF_SEL = "[data-composer-text-ref]";
 		/** keydown 关心的键（v0.4.0 早退白名单）：decideKeyAction 只对这三键返回动作。 */
 		const KEY_ACTS = ["Enter", "Tab", "ArrowDown"];
-		/** v0.5.0 纯文本粘贴手势时间戳：Ctrl/Cmd+Shift+V 的 keydown 记录，paste 时
-		 * 查 1 秒窗口（paste 事件不带修饰键状态——竞品同款手势跟踪方案）。 */
-		let plainPasteArmedAt = 0;
 		/** chip 在「投影文本」里的字符（与官方 detectText 同构）。 */
 		const CHIP_CHAR = "￼";
 		/** 行内代码/图片占位控制字符（不与正文数字混淆）。 */
@@ -129,7 +125,42 @@ window.__ModuleLoader__.load({
 
 		//#region dsh-composer-live: 行内 Markdown 解析（纯函数，与旧版同源）
 		/** 围栏行判定：行首（允许缩进）三个及以上 ` 或 ~，后面可跟语言名。 */
-		const FENCE_RE = /^(\s*)(`{3,}|~{3,})([\w+#./-]*)\s*$/;
+		function parseFenceLine(line) {
+			const m = /^([ \t]*)(`{3,}|~{3,})([\w+#./-]*)[ \t\r]*$/.exec(line);
+			return m ? { indent: m[1], marker: m[2], lang: m[3].toLowerCase() } : null;
+		}
+
+		function isClosingFence(open, candidate) {
+			return !!candidate && !candidate.lang && candidate.marker[0] === open.marker[0]
+				&& candidate.marker.length >= open.marker.length;
+		}
+
+		function* scanMarkdownLinks(line) {
+			const labels = /(!?)\[([^\]\[\r\n]*)\]\(/g;
+			let closingParens;
+			let m;
+			while ((m = labels.exec(line))) {
+				const image = m[1] === "!";
+				if (!image && !m[2]) continue;
+				const urlStart = labels.lastIndex;
+				if (!closingParens) {
+					// 只扫描一次，避免多段尚未闭合的链接逐个重复搜索行尾。
+					closingParens = new Map();
+					const pending = [];
+					for (const token of line.slice(urlStart - 1).matchAll(/[()\s]/g)) {
+						const index = urlStart - 1 + token.index;
+						if (token[0] === "(") pending.push(index);
+						else if (token[0] === ")") {
+							if (pending.length) closingParens.set(pending.pop(), index);
+						} else pending.length = 0;
+					}
+				}
+				const end = closingParens.get(urlStart - 1);
+				if (end == null || end === urlStart) continue;
+				yield { start: m.index, end: end + 1, label: m[2], url: line.slice(urlStart, end), image };
+				labels.lastIndex = end + 1;
+			}
+		}
 
 		/**
 		 * 行内 Markdown → HTML。支持加粗/斜体/行内代码/删除线/链接；图片与行内代码
@@ -141,9 +172,17 @@ window.__ModuleLoader__.load({
 		 * 粗体不用 font-weight（改字符 advance），用 -webkit-text-stroke 伪粗（paint-only）。
 		 */
 		var MK_OPEN = '<span class="dsh-cl-mk">';
+		function formatInlineMarks(html) {
+			return html.replace(/\*\*\*([^*]+)\*\*\*/g, MK_OPEN + "***</span><strong><em>$1</em></strong>" + MK_OPEN + "***</span>")
+				.replace(/\*\*([^*<]+)\*\*/g, MK_OPEN + "**</span><strong>$1</strong>" + MK_OPEN + "**</span>")
+				.replace(/(^|[^*<])\*([^*\s<][^*<]*)\*(?!\*)/g, "$1" + MK_OPEN + "*</span><em>$2</em>" + MK_OPEN + "*</span>")
+				.replace(/~~([^~<]+)~~/g, MK_OPEN + "~~</span><del>$1</del>" + MK_OPEN + "~~</span>");
+		}
+
 		function inlineParse(line, noMono) {
 			const codeSpans = [];
 			const imgSpans = [];
+			const linkSpans = [];
 			let out = String(line || "");
 
 			// v0.5.0 标记转义（\* 与 \`，CommonMark 对齐）：转义的标记符不参与格式
@@ -151,33 +190,37 @@ window.__ModuleLoader__.load({
 			// 参与匹配）。占位在图片/行内码提取与所有标记正则之前。
 			out = out.replace(/(^|[^\\])\\([*`])/g, (m0, pre, ch) => pre + PH_ESC + (ch === "*" ? IMM_STAR : IMM_BT));
 
-			out = out.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (m) => {
-				imgSpans.push(escapeHtml(m));
-				return PH_IMG + (imgSpans.length - 1) + PH_IMG;
-			});
-
 			out = out.replace(/(^|[^`])`([^`]+)`(?!`)/g, (m, pre, code) => {
 				codeSpans.push(escapeHtml(code));
 				return pre + PH_CODE + (codeSpans.length - 1) + PH_CODE;
 			});
 
-			out = escapeHtml(out);
+			const PH_LINK = "\u0006";
+			let protectedText = "";
+			let last = 0;
+			for (const link of scanMarkdownLinks(out)) {
+				if (link.url.includes(PH_CODE) || link.url.includes(PH_ESC)) continue;
+				const href = safeHref(link.url);
+				if (!link.image && !href) continue;
+				protectedText += out.slice(last, link.start);
+				if (link.image) {
+					imgSpans.push(escapeHtml(out.slice(link.start, link.end)));
+					protectedText += PH_IMG + (imgSpans.length - 1) + PH_IMG;
+				} else {
+					linkSpans.push({ label: formatInlineMarks(escapeHtml(link.label)), href: escapeHtml(href), url: escapeHtml(link.url) });
+					protectedText += PH_LINK + (linkSpans.length - 1) + PH_LINK;
+				}
+				last = link.end;
+			}
+			out = formatInlineMarks(escapeHtml(protectedText + out.slice(last)));
 
-			out = out.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (m, text, url) => {
-				const href = safeHref(url);
-				if (!href) return m;
-				return MK_OPEN + "[</span>" + '<a href="' + href + '" target="_blank" rel="noopener noreferrer">' + text + "</a>" + MK_OPEN + "](" + url + ")</span>";
+			out = out.replace(new RegExp(PH_LINK + "(\\d+)" + PH_LINK, "g"), (m, i) => {
+				if (!linkSpans[+i]) return m;
+				const { label, href, url } = linkSpans[+i];
+				return MK_OPEN + "[</span>" + '<a href="' + href + '" target="_blank" rel="noopener noreferrer">' + label + "</a>" + MK_OPEN + "](" + url + ")</span>";
 			});
-
-			out = out.replace(/\*\*\*([^*]+)\*\*\*/g, MK_OPEN + "***</span><strong><em>$1</em></strong>" + MK_OPEN + "***</span>");
-			// 内容组排除 <（escape 后正文无裸 <，只有本函数产出的标签）——防标记
-			// 替换产物被后续规则二次匹配（*** 产物里的 ** 再被 bold 规则嵌套）。
-			out = out.replace(/\*\*([^*<]+)\*\*/g, MK_OPEN + "**</span><strong>$1</strong>" + MK_OPEN + "**</span>");
-			out = out.replace(/(^|[^*<])\*([^*\s<][^*<]*)\*(?!\*)/g, "$1" + MK_OPEN + "*</span><em>$2</em>" + MK_OPEN + "*</span>");
-			out = out.replace(/~~([^~<]+)~~/g, MK_OPEN + "~~</span><del>$1</del>" + MK_OPEN + "~~</span>");
-
-			out = out.replace(new RegExp(PH_CODE + "(\\d+)" + PH_CODE, "g"), (m, i) => MK_OPEN + "`</span><code" + (noMono ? ' class="dsh-cl-ce"' : "") + ">" + codeSpans[+i] + "</code>" + MK_OPEN + "`</span>");
 			out = out.replace(new RegExp(PH_IMG + "(\\d+)" + PH_IMG, "g"), (m, i) => '<span class="dsh-cl-img">' + imgSpans[+i] + "</span>");
+			out = out.replace(new RegExp(PH_CODE + "(\\d+)" + PH_CODE, "g"), (m, i) => MK_OPEN + "`</span><code" + (noMono ? ' class="dsh-cl-ce"' : "") + ">" + codeSpans[+i] + "</code>" + MK_OPEN + "`</span>");
 			// v0.5.0 转义还原：淡化反斜杠 + 字面标记符（星号/反引号可见但不触发格式）。
 			out = out.replace(new RegExp(PH_ESC + "([" + IMM_STAR + IMM_BT + "])", "g"), (m0, imm) => MK_OPEN + "\\</span>" + (imm === IMM_STAR ? "*" : "`"));
 			return out;
@@ -277,6 +320,7 @@ window.__ModuleLoader__.load({
 			if (m) return { type: "heading", mark: m[1], space: m[2], text: m[3] };
 			m = l.match(/^(>)(\s?)(.*)$/);
 			if (m) return { type: "quote", mark: m[1], space: m[2], text: m[3] };
+			if (/^[ \t]{0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})\r?$/.test(l)) return { type: "rule", raw: l };
 			m = l.match(/^(\s{0,3})([-*+])(\s+)(.+)$/);
 			if (m) return { type: "list", indent: m[1], mark: m[2], space: m[3], text: m[4] };
 			m = l.match(/^(\s{0,3})(\d+)([.)])(\s+)(.+)$/);
@@ -299,13 +343,14 @@ window.__ModuleLoader__.load({
 				const tm = kind.text.match(/^(\[(?: |x|X)\])(\s+)([\s\S]*)$/);
 				if (tm) {
 					const done = tm[1].charAt(1) !== " ";
-					return escapeHtml(kind.indent || "") + '<span class="' + lmCls + '">' + escapeHtml(kind.mark) + '</span>' + escapeHtml(kind.space)
+					return escapeHtml(kind.indent || "") + '<span class="' + lmCls + ' dsh-cl-task-prefix">' + escapeHtml(kind.mark) + '</span>' + escapeHtml(kind.space)
 						+ '<span class="dsh-cl-task' + (done ? " dsh-cl-task-done" : "") + '">' + escapeHtml(tm[1]) + '</span>' + escapeHtml(tm[2])
 						+ (done ? "<s>" + inlineParse(tm[3], noMono) + "</s>" : inlineParse(tm[3], noMono));
 				}
 				return escapeHtml(kind.indent || "") + '<span class="' + lmCls + '">' + escapeHtml(kind.mark) + '</span>' + escapeHtml(kind.space) + inlineParse(kind.text, noMono);
 			}
 			if (kind.type === "table") return '<span class="dsh-cl-tmark">' + escapeHtml(kind.raw) + "</span>";
+			if (kind.type === "rule") return '<span class="dsh-cl-rule">' + escapeHtml(kind.raw) + "</span>";
 			return inlineParse(line, noMono);
 		}
 
@@ -314,23 +359,34 @@ window.__ModuleLoader__.load({
 			return renderBlockLine(line, blockKindOf(line), noMono);
 		}
 
-		function computeBlockStates(lines) {
-			const states = [];
+		function scanCodeBlocks(lines) {
 			const blocks = [];
-			let inCode = false;
 			let cur = null;
 			for (let i = 0; i < lines.length; i++) {
-				const fm = lines[i].match(FENCE_RE);
-				if (fm) {
-					if (!inCode) {
-						cur = { start: i, lang: (fm[3] || "").toLowerCase() };
-						blocks.push(cur);
-					} else {
-						cur.end = i;
-					}
-					inCode = !inCode;
+				const fence = parseFenceLine(lines[i]);
+				if (!fence) continue;
+				if (!cur) {
+					cur = { start: i, lang: fence.lang, fence };
+					blocks.push(cur);
+				} else if (isClosingFence(cur.fence, fence)) {
+					cur.end = i;
+					cur = null;
 				}
 			}
+			return blocks;
+		}
+
+		function codeBlockAtLine(lines, lineIndex) {
+			return scanCodeBlocks(lines).find((block) => block.start <= lineIndex && (block.end ?? Infinity) >= lineIndex);
+		}
+
+		function isCodeContent(block, lineIndex) {
+			return !!block && lineIndex > block.start && lineIndex !== block.end;
+		}
+
+		function computeBlockStates(lines) {
+			const states = [];
+			const blocks = scanCodeBlocks(lines);
 			const blockAt = new Map();
 			for (const b of blocks) {
 				// 只渲染「已闭合」的块：未闭合（end==null）= 用户还在围栏输入阶段
@@ -430,9 +486,11 @@ window.__ModuleLoader__.load({
 		 */
 		function toReadingForm(cls) {
 			if (!cls || cls.indexOf("dsh-cl-") !== 0) return cls;
-			if (cls === "dsh-cl-mk" || cls === "dsh-cl-qmark" || cls === "dsh-cl-hmark") return cls + " dsh-cl-rd";
-			if (cls === "dsh-cl-lmark") return cls + " dsh-cl-rd dsh-cl-rd-bullet";
-			if (cls.indexOf("dsh-cl-task") === 0) return cls + " dsh-cl-rd dsh-cl-rd-check" + (cls.indexOf("dsh-cl-task-done") >= 0 ? " dsh-cl-rd-on" : "");
+			const marks = cls.split(" ");
+			if (marks.some((mark) => mark === "dsh-cl-mk" || mark === "dsh-cl-qmark" || mark === "dsh-cl-hmark"
+				|| mark === "dsh-cl-task-prefix" || mark === "dsh-cl-rule")) return cls + " dsh-cl-rd";
+			if (marks.includes("dsh-cl-lmark") && !marks.includes("dsh-cl-lnum")) return cls + " dsh-cl-rd dsh-cl-rd-bullet";
+			if (marks.includes("dsh-cl-task")) return cls + " dsh-cl-rd dsh-cl-rd-check" + (marks.includes("dsh-cl-task-done") ? " dsh-cl-rd-on" : "");
 			return cls;
 		}
 
@@ -448,23 +506,22 @@ window.__ModuleLoader__.load({
 			const holder = document.createElement("div");
 			holder.innerHTML = html;
 			const tokens = [];
-			const clsOf = (el, inherited) => {
+			const clsOf = (el) => {
 				const tag = el.tagName;
 				if (tag === "STRONG" || tag === "B") return "dsh-cl-strong";
 				if (tag === "EM" || tag === "I") return "dsh-cl-em";
 				if (tag === "CODE") return "dsh-cl-cd";
 				if (tag === "DEL" || tag === "S") return "dsh-cl-dl";
 				if (tag === "A") return "dsh-cl-lk";
-				const cn = String(el.className || "");
-				if (cn) return cn; // mk / hmark / heading / qmark / lmark / tmark / img / tok-*
-				return inherited;
+				return String(el.className || "");
 			};
 			const walk = (el, cls) => {
 				for (const n of Array.prototype.slice.call(el.childNodes)) {
 					if (n.nodeType === Node.TEXT_NODE) {
 						if (n.nodeValue) tokens.push({ text: n.nodeValue, cls: cls || "" });
-					} else if (n.nodeType === Node.ELEMENT_NODE) {
-						walk(n, clsOf(n, cls));
+					} else if (n.nodeType === Node.ELEMENT_NODE && n.className !== "dsh-cl-lang") {
+						const own = clsOf(n);
+						walk(n, cls && own ? cls + " " + own : cls || own);
 					}
 				}
 			};
@@ -477,6 +534,7 @@ window.__ModuleLoader__.load({
 		 * [{off(行内偏移), x, y, w, h, voff(可见序，\\r 不占位)}]；chip 行返回空数组
 		 * （其所在行整段降级官方显示，测量数据无消费方——原版也测了但没人用）。
 		 *
+		 * x/y 均相对于绘制层。窗口、滚动区和绘制层一起平移时，无须更新这些坐标。
 		 * 缓存（打字路径的核心优化：200 行文档全量测量 ≈3000 次 getBoundingClientRect
 		 * ≈30-60ms/帧，实测打字掉到 6fps）：行的字符 rect 只依赖「行文本 + 行起点 +
 		 * 字体 + 容器几何」。key = 行文本；布局代（字体栈/容器几何/主题）变化时整体
@@ -485,7 +543,7 @@ window.__ModuleLoader__.load({
 		 * 3000 次测量降到 ~300 次）。同文本多行（空行/重复行）共享 key 互相顶替 →
 		 * 各自全测，无害。
 		 */
-		function measureAnchorChars(anchors, lineCount, cache, layoutGen, firstDiff) {
+		function measureAnchorChars(anchors, lineCount, cache, layoutGen, firstDiff, origin) {
 			const useCache = !!(cache && layoutGen);
 			if (useCache && cache.gen !== layoutGen) { cache.gen = layoutGen; cache.entries.length = 0; cache.prevLines = []; }
 			const range = document.createRange();
@@ -543,8 +601,8 @@ window.__ModuleLoader__.load({
 								range.setStart(s0.node, s0.from);
 								range.setEnd(s0.node, s0.from + 1);
 								const pr = range.getBoundingClientRect();
-								if (pr && Math.abs(pr.left - e.chars[0].x) < 0.5) {
-									const dy = pr.top - e.chars[0].y;
+								if (pr && Math.abs(pr.left - origin.left - e.chars[0].x) < 0.5) {
+									const dy = pr.top - origin.top - e.chars[0].y;
 									if (Math.abs(dy) < 0.5) {
 										chars = e.chars;
 									} else if (Math.abs(dy) < 64) {
@@ -564,11 +622,12 @@ window.__ModuleLoader__.load({
 						// 抛错时跳过该段（下一轮渲染自愈），不让整个渲染中断。
 						for (const seg of row) {
 							try {
+								const mono = seg.node.parentElement.classList.contains(MONO);
 								for (let i = seg.from; i < seg.to; i++) {
 									range.setStart(seg.node, i);
 									range.setEnd(seg.node, i + 1);
 									const r = range.getBoundingClientRect();
-									if (r) chars.push({ off: seg.base + i - seg.from, x: r.left, y: r.top, w: r.width, h: r.height });
+									if (r) chars.push({ off: seg.base + i - seg.from, x: r.left - origin.left, y: r.top - origin.top, w: r.width, h: r.height, mono });
 								}
 							} catch (err) { /* 跳过该段 */ }
 						}
@@ -589,25 +648,6 @@ window.__ModuleLoader__.load({
 		 * 链、tokenizeViaDom、innerHTML 解析全跳过）。打字稳态只重写光标行 1-2 行，
 		 * 光标跨行只重写新旧两行，成本与文档长度解耦（firstDiff 之上整体短路）。 */
 		function renderCharOverlay(ov, input, anchors, lines, states, refs, cache, layoutGen, editSet) {
-			const ovRect = ov.getBoundingClientRect();
-			const ox = ovRect.left, oy = ovRect.top;
-			const segLineHeight = getComputedStyle(ov).lineHeight; // 段定位的 half-leading 修正用
-			// firstDiff：首个文本变化行——之上的行布局未变（测量零验证、位置零写入）
-			let firstDiff = lines.length;
-			for (let i = 0; i < lines.length; i++) {
-				if (cache.prevLines[i] !== lines[i]) { firstDiff = i; break; }
-			}
-			const lineChars = measureAnchorChars(anchors, lines.length, cache, layoutGen, firstDiff);
-			// 容器内容区（块背景的水平范围——统一宽度消灭按行宽的锯齿）
-			const inpRect = input.getBoundingClientRect();
-			const ics = getComputedStyle(input);
-			const pl = parseFloat(ics.paddingLeft) || 0, pr = parseFloat(ics.paddingRight) || 0;
-			const contentLeft = inpRect.left + pl - 12;
-			const contentW = inpRect.width - pl - pr + 24;
-			// 每行在投影文本中的起始 offset（refs 区间按绝对 offset 匹配字符）
-			const lineStarts = [];
-			let lineAcc = 0;
-			for (const l of lines) { lineStarts.push(lineAcc); lineAcc += l.length + 1; }
 			// ===== 骨架守卫：ov 被清空过（fallbackToOfficial / !editable 分支 / 官方
 			// 重挂）时 bglayer 不在 → 重建骨架并整体失效行缓存（rowEls 已随 ov 清空
 			// 失联，entries 的 HTML/坐标签名一并作废）。
@@ -620,8 +660,25 @@ window.__ModuleLoader__.load({
 				cache.entries.length = 0;
 				cache.prevLines = [];
 				cache.rowEls = [];
-				firstDiff = 0;
 			}
+			const ovRect = ov.getBoundingClientRect();
+			const segLineHeight = getComputedStyle(ov).lineHeight; // 段定位的 half-leading 修正用
+			// 前缀相同行的缓存使用绘制层局部坐标，滚动后仍可复用。
+			let firstDiff = 0;
+			if (cache.gen === layoutGen) {
+				while (firstDiff < lines.length && cache.prevLines[firstDiff] === lines[firstDiff]) firstDiff++;
+			}
+			const lineChars = measureAnchorChars(anchors, lines.length, cache, layoutGen, firstDiff, ovRect);
+			// 容器内容区（块背景的水平范围——统一宽度消灭按行宽的锯齿）
+			const inpRect = input.getBoundingClientRect();
+			const ics = getComputedStyle(input);
+			const pl = parseFloat(ics.paddingLeft) || 0, pr = parseFloat(ics.paddingRight) || 0;
+			const contentLeft = inpRect.left - ovRect.left + pl - 12;
+			const contentW = inpRect.width - pl - pr + 24;
+			// 每行在投影文本中的起始 offset（refs 区间按绝对 offset 匹配字符）
+			const lineStarts = [];
+			let lineAcc = 0;
+			for (const l of lines) { lineStarts.push(lineAcc); lineAcc += l.length + 1; }
 			// ===== 块级背景（代码块整块一个矩形：垂直无缝；引用段同理） =====
 			// 逐行画背景会按行内容宽度锯齿 + 行间露缝——聚合到块级：从块首行首字符顶
 			// 到块末行末字符底 ±2.5px，水平取容器内容宽。块内空行天然被矩形覆盖。
@@ -634,7 +691,7 @@ window.__ModuleLoader__.load({
 				if (!st.inCode || blockBgDone.has(li)) continue;
 				// 找块尾（连续 inCode 段的最后一行）
 				let end = li;
-				while (end + 1 < lines.length && states[end + 1].inCode) end++;
+				while (!states[end].fenceClose && end + 1 < lines.length && states[end + 1].inCode) end++;
 				let top = Infinity, bottom = -Infinity;
 				for (let k = li; k <= end; k++) {
 					for (const c of lineChars[k]) { if (c.y < top) top = c.y; if (c.y + c.h > bottom) bottom = c.y + c.h; }
@@ -644,8 +701,8 @@ window.__ModuleLoader__.load({
 					continue;
 				}
 				const cls = "dsh-cl-bg" + (st.fenceOpen ? " dsh-cl-bg-open" : "") + (states[end].fenceClose ? " dsh-cl-bg-close" : "");
-				bgOut += '<div class="' + cls + '" style="left:' + (contentLeft - ox) + "px;top:" + (top - oy - verticalPad) + "px;width:" + contentW + "px;height:" + (bottom - top + verticalPad * 2) + 'px"></div>';
-				if (st.fenceOpen && st.lang) bgOut += '<span class="dsh-cl-lang" style="top:' + (top - oy + 2) + 'px">' + escapeHtml(st.lang) + "</span>";
+				bgOut += '<div class="' + cls + '" style="left:' + contentLeft + "px;top:" + (top - verticalPad) + "px;width:" + contentW + "px;height:" + (bottom - top + verticalPad * 2) + 'px"></div>';
+				if (st.fenceOpen && st.lang) bgOut += '<span class="dsh-cl-lang" style="top:' + (top + 2) + 'px">' + escapeHtml(st.lang) + "</span>";
 				for (let k = li; k <= end; k++) blockBgDone.add(k);
 			}
 			// 引用段（连续 quote 行聚合一个背景）
@@ -659,19 +716,24 @@ window.__ModuleLoader__.load({
 				for (let k = li; k <= end; k++) {
 					for (const c of lineChars[k]) { if (c.y < top) top = c.y; if (c.y + c.h > bottom) bottom = c.y + c.h; }
 				}
-				if (top !== Infinity) bgOut += '<div class="dsh-cl-qbg" style="left:' + (contentLeft - ox) + "px;top:" + (top - oy - verticalPad) + "px;width:" + contentW + "px;height:" + (bottom - top + verticalPad * 2) + 'px"></div>';
+				if (top !== Infinity) bgOut += '<div class="dsh-cl-qbg" style="left:' + contentLeft + "px;top:" + (top - verticalPad) + "px;width:" + contentW + "px;height:" + (bottom - top + verticalPad * 2) + 'px"></div>';
 				for (let k = li; k <= end; k++) quoteBgDone.add(k);
+			}
+			for (let li = 0; li < lines.length; li++) {
+				const kind = states[li].kind;
+				const first = lineChars[li][0];
+				if (!kind || kind.type !== "rule" || !first || (editSet && editSet.has(li))) continue;
+				bgOut += '<div class="dsh-cl-rule-line" style="left:' + (contentLeft + 12) +
+					"px;top:" + (first.y + first.h / 2) + "px;width:" + (contentW - 24) + 'px"></div>';
 			}
 			if (bgWrap.__dshClSig !== bgOut) { bgWrap.innerHTML = bgOut; bgWrap.__dshClSig = bgOut; }
 			// ===== 行容器差量 =====
-			// 等宽整框位提出行循环（旧版在行内 states.some 是 O(N²)，200 行 4 万次/帧）。
-			const anyCode = states.some((st) => st.inCode);
 			const rows = cache.rowEls || (cache.rowEls = []);
 			for (let li = 0; li < lines.length; li++) {
 				const line = lines[li];
 				const st = states[li];
 				const chars = lineChars[li];
-				// 行形态签名（内容层，无坐标）：state + 有效源码位 + refs 裁剪 + 等宽位。
+				// 行形态签名（内容层，无坐标）：state + 有效源码位 + refs 裁剪。
 				// 有效源码位必须含 alwaysSrc（表格/围栏行恒源码）——光标扫过它们不重建。
 				const alwaysSrc = (st.kind && st.kind.type === "table") || st.fenceOpen || st.fenceClose;
 				const srcBit = alwaysSrc || (editSet && editSet.has(li)) ? "s" : "r";
@@ -681,11 +743,11 @@ window.__ModuleLoader__.load({
 					for (const r of refs) if (r.end > ls && r.start < le) parts.push((Math.max(r.start, ls) - ls) + ":" + (Math.min(r.end, le) - ls));
 					refMask = parts.join(",");
 				}
-				const sig = stateKey(st) + "\u0001" + srcBit + "\u0001" + refMask + "\u0001" + (anyCode ? "M" : "");
+				const sig = stateKey(st) + "\u0001" + srcBit + "\u0001" + refMask;
 				const e = cache.entries[li];
 				if (!e || e.text !== line || e.sig !== sig) {
 					// 空行/chip 行 → 空容器（chip 行官方原样 KEEP；空行背景由块级矩形覆盖）
-					cache.entries[li] = { text: line, chars, sig, html: buildRowHtml(line, st, chars, srcBit === "s", refs, lineStarts[li] || 0, anyCode, segLineHeight) };
+					cache.entries[li] = { text: line, chars, sig, html: buildRowHtml(line, st, chars, srcBit === "s", refs, lineStarts[li] || 0, segLineHeight) };
 				}
 				const entry = cache.entries[li];
 				// DOM 槽位（按行号对齐；增长尾部 append 保文档序）
@@ -701,10 +763,10 @@ window.__ModuleLoader__.load({
 				// 位置（行首字符 ov 相对坐标；firstDiff 之上布局未变跳过）
 				if (li >= firstDiff && chars.length) {
 					const c0 = chars[0];
-					const pos = (c0.x - ox) + "," + (c0.y - oy);
+					const pos = c0.x + "," + c0.y;
 					if (rowEl.__dshClPos !== pos) {
-						rowEl.style.left = (c0.x - ox) + "px";
-						rowEl.style.top = (c0.y - oy) + "px";
+						rowEl.style.left = c0.x + "px";
+						rowEl.style.top = c0.y + "px";
 						rowEl.__dshClPos = pos;
 					}
 				}
@@ -722,11 +784,11 @@ window.__ModuleLoader__.load({
 		/** 单行 → 段 HTML（v0.4.0 从 renderCharOverlay 抽取）。段坐标相对行首字符 c0
 		 * （行容器承担绝对定位）——同行文本在同字体同宽下段相对布局恒定，行 HTML
 		 * 可跨「y 平移」复用。合段/半行距/refs 染色/阅读态逻辑与旧版逐字一致。 */
-		function buildRowHtml(line, st, chars, isSrc, refs, lineStart, anyCode, segLineHeight) {
+		function buildRowHtml(line, st, chars, isSrc, refs, lineStart, segLineHeight) {
 			if (!chars.length || paraHasChip(line)) return "";
 			// 行字符的样式 token（HTML 复用既有正则链 → DOM 解析）
 			let html;
-			if (st.inCode) html = codeLineContent(line, st.fenceOpen ? "dsh-cl-fence-open" : (st.fenceClose ? "dsh-cl-fence-close" : ""), st.lang, st.fenceOpen, -2);
+			if (st.inCode) html = codeLineContent(line, st.fenceOpen ? "dsh-cl-fence-open" : (st.fenceClose ? "dsh-cl-fence-close" : ""), st.lang, false, -2);
 			else html = inlineLineContent(line, null);
 			const tokens = tokenizeViaDom(html);
 			// token → 每字符样式类（token 文本流 = 源文字符流，mk 占位保证逐字符对应）
@@ -755,8 +817,6 @@ window.__ModuleLoader__.load({
 				}
 			}
 			// 合并「同样式 + 同视觉行 + 横向连续」的字符成段（段内浏览器排版同字体零差）。
-			// 等宽整框语义：文档含代码块时全部段用等宽合成栈（与编辑器 MONO_ALL 同源变量）。
-			const codeCls = anyCode ? " dsh-cl-codefont" : "";
 			// 段定位必须用「行盒顶」而非「字形盒顶」：段内字符随段自身行盒排版，
 			// 字形顶 = 段top + half-leading((行高-字形高)/2)。段内其余字符的相对排布
 			// 与编辑器同构（同字体同行高同基线规则），首字符对齐即全段对齐。
@@ -775,7 +835,7 @@ window.__ModuleLoader__.load({
 					if (ch !== "\r") text += ch;
 				}
 				if (!text) { segStart = endExclusive; return; } // 整段全 \r：无可视字符，不输出空段
-				const cls = charCls[segStart] + codeCls;
+				const cls = charCls[segStart] + (s.mono ? " dsh-cl-codefont" : "");
 				const half = segLineH > s.h ? (segLineH - s.h) / 2 : 0;
 				out += '<span class="dsh-cl-c' + (cls ? " " + cls : "") + '" style="left:' + (s.x - c0.x) + "px;top:" + (s.y - c0.y - half) + 'px">' + escapeHtml(text) + "</span>";
 				segStart = endExclusive;
@@ -783,6 +843,7 @@ window.__ModuleLoader__.load({
 			for (let i = 1; i <= chars.length; i++) {
 				const cont = i < chars.length
 					&& charCls[i] === charCls[segStart]
+					&& chars[i].mono === chars[segStart].mono
 					&& Math.abs(chars[i].y - chars[segStart].y) < 2
 					&& (chars[i].x - (chars[i - 1].x + chars[i - 1].w)) < 1.5;
 				if (!cont) flush(i);
@@ -831,8 +892,10 @@ window.__ModuleLoader__.load({
 			}
 			if (kind === "block") {
 				const after = String(value || "").slice(e);
-				const insert = "```\n" + sel + "\n```" + (after && !after.startsWith("\n") ? "\n" : "");
-				return { insert: insert, cursorStart: s + 4, cursorEnd: s + 4 + sel.length };
+				const fence = fenceForContent(sel);
+				const insert = fence + "\n" + sel + "\n" + fence + (after && !after.startsWith("\n") ? "\n" : "");
+				const cursorStart = s + fence.length + 1;
+				return { insert: insert, cursorStart, cursorEnd: cursorStart + sel.length };
 			}
 			const pair = pairs[kind];
 			if (!pair) return null;
@@ -848,6 +911,15 @@ window.__ModuleLoader__.load({
 		/** 引用行前缀（缩进 + > + 可选空白；`>text` 无空格也认——CommonMark 语义）。 */
 		const QUOTE_RE = /^(\s*)(>)(\s*)/;
 
+		function fenceForContent(text) {
+			let length = 3;
+			for (const line of text.split("\n")) {
+				const fence = parseFenceLine(line);
+				if (fence && fence.marker[0] === "`" && !fence.lang) length = Math.max(length, fence.marker.length + 1);
+			}
+			return "`".repeat(length);
+		}
+
 		function decideKeyAction(value, pos, key, mods) {
 			if (key === "Enter") {
 				// 围栏行上的 Enter（含 Shift+Enter）：自动补全完整代码块——
@@ -857,7 +929,11 @@ window.__ModuleLoader__.load({
 				// 原语义是发送，拦截防误发并同样补全。
 				const before = String(value).slice(0, pos);
 				const lineStart = before.lastIndexOf("\n") + 1;
-				const m = before.slice(lineStart).match(/^(\s*)(`{3,}|~{3,})([\w+#./-]*)\s*$/);
+				const linesBefore = before.split("\n");
+				const lineIndex = linesBefore.length - 1;
+				const block = codeBlockAtLine(String(value).split("\n"), lineIndex);
+				if (block && (block.end != null || block.start < lineIndex)) return null;
+				const m = parseFenceLine(before.slice(lineStart));
 				if (!m) {
 					// 表格首行行尾的 Enter（含 Shift+Enter）：自动补分隔行 + 空行，
 					// 光标落空行（继续打表体）。只认首尾包夹形态（|列A|列B|），且下一
@@ -910,13 +986,7 @@ window.__ModuleLoader__.load({
 					}
 					return null;
 				}
-				let fences = 0;
-				for (const l of before.slice(0, lineStart).split("\n")) {
-					if (FENCE_RE.test(l)) fences++;
-				}
-				if (fences % 2 === 1) return null;
-				const fence = m[2][0] === "~" ? "~~~" : "```";
-				const insert = "\n\n" + fence + "\n";
+				const insert = "\n\n" + m.indent + m.marker + "\n";
 				return { type: "fence", insert: insert, cursor: pos + 1 };
 			}
 			if (key === "ArrowDown" && !mods.shift && !mods.ctrl && !mods.alt && !mods.meta) {
@@ -926,14 +996,8 @@ window.__ModuleLoader__.load({
 				const s = Math.max(0, Math.min(pos == null ? 0 : pos, text.length));
 				const lines = text.split("\n");
 				const cur = text.slice(0, s).split("\n").length - 1;
-				if (cur >= lines.length - 1) return null;
-				if (FENCE_RE.test(lines[cur])) return null;
-				let inCode = false;
-				for (let i = 0; i < cur; i++) {
-					if (FENCE_RE.test(lines[i])) inCode = !inCode;
-				}
-				if (!inCode) return null;
-				if (!FENCE_RE.test(lines[cur + 1])) return null;
+				const block = codeBlockAtLine(lines, cur);
+				if (!isCodeContent(block, cur) || block.end !== cur + 1) return null;
 				let off = 0;
 				for (let i = 0; i <= cur + 1; i++) off += lines[i].length + 1;
 				return { type: "jumpout", cursor: off };
@@ -946,13 +1010,10 @@ window.__ModuleLoader__.load({
 				// - 其余（行中间）：光标处插两空格
 				// - Shift+Tab：行首删最多 2 个空白（反缩进）；无缩进可删则只吞按键
 				const lines = String(value).slice(0, pos).split("\n");
-				let inCode = false;
-				for (let i = 0; i < lines.length - 1; i++) {
-					if (FENCE_RE.test(lines[i])) inCode = !inCode;
-				}
-				const curLine = lines[lines.length - 1];
+				const lineIndex = lines.length - 1;
+				const curLine = lines[lineIndex];
 				const lineStart = pos - curLine.length;
-				if (inCode && !FENCE_RE.test(curLine)) {
+				if (isCodeContent(codeBlockAtLine(String(value).split("\n"), lineIndex), lineIndex)) {
 					return { type: "indent", insert: "  " };
 				}
 				// 反缩进/标记头判定用「完整行」（光标前缀在光标处行首时是空串）
@@ -1010,6 +1071,7 @@ window.__ModuleLoader__.load({
 		function decideActiveMarks(value, pos) {
 			const text = String(value || "");
 			const s = Math.max(0, Math.min(pos == null ? 0 : pos, text.length));
+			if (isCursorInCodeBlock(text, s)) return ["block"];
 			const before = text.slice(0, s);
 			const lineStart = before.lastIndexOf("\n") + 1;
 			const nl = text.slice(s).indexOf("\n");
@@ -1021,25 +1083,15 @@ window.__ModuleLoader__.load({
 			if (spanHit(line, col, /\*\*([^*]+)\*\*/g, false)) marks.push("bold");
 			else if (spanHit(line, col, /(^|[^*])\*([^*\s][^*]*)\*(?!\*)/g, true)) marks.push("italic");
 			if (/^\s{0,3}([-*+]|\d+[.)])\s+/.test(line)) marks.push("list");
-			const beforeLines = before.split("\n");
-			let inCode = false;
-			for (let i = 0; i < beforeLines.length - 1; i++) {
-				if (FENCE_RE.test(beforeLines[i])) inCode = !inCode;
-			}
-			if (inCode && !FENCE_RE.test(line)) marks.push("block");
 			return marks;
 		}
 
 		function isCursorInCodeBlock(value, pos) {
 			const text = String(value || "");
 			const s = Math.max(0, Math.min(pos == null ? 0 : pos, text.length));
-			const before = text.slice(0, s);
-			const beforeLines = before.split("\n");
-			let inCode = false;
-			for (let i = 0; i < beforeLines.length - 1; i++) {
-				if (FENCE_RE.test(beforeLines[i])) inCode = !inCode;
-			}
-			return inCode && !FENCE_RE.test(beforeLines[beforeLines.length - 1]);
+			const lines = text.split("\n");
+			const lineIndex = lineIndexOfOffset(lines, s);
+			return isCodeContent(codeBlockAtLine(lines, lineIndex), lineIndex);
 		}
 
 		function decidePasteWrap(value, pos, pasted) {
@@ -1047,9 +1099,14 @@ window.__ModuleLoader__.load({
 			if (!text) return null;
 			const lines = text.split("\n");
 			if (lines.length <= PASTE_WRAP_MAX_LINES && text.length <= PASTE_WRAP_MAX_CHARS) return null;
-			if (!guessLang(text)) return null;
-			if (isCursorInCodeBlock(value, pos)) return null;
-			if (/^(`{3,}|~{3,})/m.test(text)) return null;
+			const language = guessLang(text);
+			if (!language || lines.some(parseFenceLine)) return null;
+			// 语言标签只需要一处线索。自动包围栏会改变整段草稿，需要多行证据。
+			const nonEmpty = lines.filter((line) => line.trim());
+			if (language !== "json" && nonEmpty.filter((line) => guessLang(line)
+				|| /[;{}]\s*$|^\s*}[,;]?\s*$/.test(line)).length * 3 < nonEmpty.length) return null;
+			const draft = String(value || "").split("\n");
+			if (codeBlockAtLine(draft, lineIndexOfOffset(draft, pos ?? 0))) return null;
 			const before = String(value || "").slice(0, pos == null ? 0 : pos);
 			const pad = before && !before.endsWith("\n") ? "\n" : "";
 			return { insert: pad + "```\n" + text + "\n```\n", pad: pad, lines: lines.length };
@@ -1066,6 +1123,7 @@ window.__ModuleLoader__.load({
 		function decideQuotePaste(value, pos, pasted) {
 			const text = String(pasted || "");
 			if (!text || text.indexOf("\n") < 0) return null;
+			if (isCursorInCodeBlock(value, pos)) return null;
 			const lines = text.split(/\r?\n/);
 			if (lines.length < 2) return null;
 			const nonEmpty = lines.filter((l) => l.trim());
@@ -1096,18 +1154,35 @@ window.__ModuleLoader__.load({
 			return { action: "convert", markdown: md };
 		}
 
-		/** 纯文本粘贴手势跟踪（keydown 记时间戳，paste 时查窗口）。 */
+		/** 一次手势只匹配同一编辑框的下一次 paste。 */
 		function plainPasteGestureTracker(windowMs, clock) {
 			const win = windowMs || PLAIN_PASTE_WINDOW_MS;
 			const now = clock || Date.now;
-			let armedAt;
+			let armed = null;
 			return {
-				keydown(event) {
-					if (event && (event.ctrlKey || event.metaKey) && event.shiftKey
-						&& typeof event.key === "string" && event.key.toLowerCase() === "v") armedAt = now();
+				keydown(event, input) {
+					const plain = event && (event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey
+						&& !event.isComposing && event.keyCode !== 229 && event.key?.toLowerCase() === "v";
+					armed = plain ? { at: now(), input } : null;
+					return plain;
 				},
-				active() { return armedAt !== undefined && now() - armedAt <= win; },
+				consume(input) {
+					const match = armed !== null && input === armed.input && now() - armed.at <= win;
+					armed = null;
+					return match;
+				},
+				reset() { armed = null; },
 			};
+		}
+
+		function decideClipboardPaste(clip, plainGesture, draft, start) {
+			if (plainGesture || clip.hasFiles) return { action: "native" };
+			const rich = decideRichPaste(clip, false);
+			if (rich.action === "convert") return rich;
+			const quote = decideQuotePaste(draft, start, clip.plain);
+			if (quote) return { action: "quote", ...quote };
+			const wrap = decidePasteWrap(draft, start, clip.plain);
+			return wrap ? { action: "wrap", ...wrap } : { action: "native" };
 		}
 
 		/** 剪贴板是否带文件（图片）：FileList 与 item 列表双查（引擎可能隐藏 File 对象）。 */
@@ -1315,8 +1390,8 @@ window.__ModuleLoader__.load({
 				// 这套变量 = 维持既有观感）。定义在 body 级：工具栏/浮动条/toast 在滚动
 				// 容器外、渲染段在容器内，全部沿 DOM 继承拿到。dsh-cl-light 由 render()
 				// 按输入框底色切换；官方变量自身随主题/皮肤变 → 换肤零改码自动跟随。
-				"body{--dsh-cl-acc:var(--dsw-alias-link,#3b82f6);--dsh-cl-acc-soft:var(--dsw-alias-markdown-inline-code,rgba(59,130,246,.13));--dsh-cl-mkc:var(--dsw-alias-label-dimmed,rgba(127,127,127,.6));--dsh-cl-ok:var(--dsw-alias-state-success-primary,#16a34a);--dsh-cl-code-bg:var(--dsw-alias-markdown-code-block,rgba(13,17,23,.92));--dsh-cl-lang-bg:var(--dsw-alias-markdown-code-block-banner,rgba(127,127,127,.3));--dsh-cl-lang-fg:var(--dsw-alias-label-dimmed,rgba(249,250,251,.9));--dsh-cl-tok-kw:var(--shiki-token-keyword,#ff7b72);--dsh-cl-tok-str:var(--shiki-token-string,#a5d6ff);--dsh-cl-tok-com:var(--shiki-token-comment,#8b949e);--dsh-cl-tok-num:var(--shiki-token-constant,#79c0ff);--dsh-cl-tok-fn:var(--shiki-token-function,#d2a8ff);--dsh-cl-tok-lit:var(--shiki-token-constant,#79c0ff);--dsh-cl-tb-bg:var(--dsw-alias-bg-layer-3,rgba(28,30,36,.95));--dsh-cl-tb-fg:var(--dsw-alias-label-secondary,rgba(233,236,240,.9));--dsh-cl-tb-bd:rgba(255,255,255,.12);--dsh-cl-btn-hover:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.18));--dsh-cl-btn-active:rgba(59,130,246,.16);--dsh-cl-sel:rgba(103,160,254,.35);--dsh-cl-toast-bg:var(--dsw-alias-toast-bg,var(--dsw-alias-bg-layer-3,rgba(28,30,36,.93)));--dsh-cl-toast-fg:var(--dsw-alias-label-primary,rgba(240,242,246,.95));}" +
-				"body.dsh-cl-light{--dsh-cl-acc:var(--dsw-alias-link,#3b82f6);--dsh-cl-acc-soft:var(--dsw-alias-markdown-inline-code,rgba(59,130,246,.13));--dsh-cl-mkc:var(--dsw-alias-label-dimmed,rgba(127,127,127,.5));--dsh-cl-ok:var(--dsw-alias-state-success-primary,#16a34a);--dsh-cl-code-bg:var(--dsw-alias-markdown-code-block,#f6f8fa);--dsh-cl-lang-bg:var(--dsw-alias-markdown-code-block-banner,rgba(127,127,127,.3));--dsh-cl-lang-fg:var(--dsw-alias-label-dimmed,rgba(31,35,40,.85));--dsh-cl-tok-kw:var(--shiki-token-keyword,#cf222e);--dsh-cl-tok-str:var(--shiki-token-string,#0a3069);--dsh-cl-tok-com:var(--shiki-token-comment,#6e7781);--dsh-cl-tok-num:var(--shiki-token-constant,#0550ae);--dsh-cl-tok-fn:var(--shiki-token-function,#8250df);--dsh-cl-tok-lit:var(--shiki-token-constant,#0550ae);--dsh-cl-tb-bg:var(--dsw-alias-bg-layer-1,rgba(250,251,253,.97));--dsh-cl-tb-fg:var(--dsw-alias-label-secondary,rgba(28,32,40,.85));--dsh-cl-tb-bd:rgba(61,55,48,.125);--dsh-cl-btn-hover:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.18));--dsh-cl-btn-active:rgba(59,130,246,.16);--dsh-cl-sel:rgba(59,130,246,.28);--dsh-cl-toast-bg:var(--dsw-alias-toast-bg,var(--dsw-alias-bg-layer-1,rgba(250,251,253,.96)));--dsh-cl-toast-fg:var(--dsw-alias-label-primary,rgba(28,32,40,.92));}" +
+				"body{--dsh-cl-acc:var(--dsw-alias-link,#3b82f6);--dsh-cl-acc-soft:var(--dsw-alias-markdown-inline-code,rgba(59,130,246,.13));--dsh-cl-mkc:var(--dsw-alias-label-dimmed,rgba(127,127,127,.6));--dsh-cl-ok:var(--dsw-alias-state-success-primary,#16a34a);--dsh-cl-code-bg:var(--dsw-alias-markdown-code-block,rgba(13,17,23,.92));--dsh-cl-tok-kw:var(--shiki-token-keyword,#ff7b72);--dsh-cl-tok-str:var(--shiki-token-string,#a5d6ff);--dsh-cl-tok-com:var(--shiki-token-comment,#8b949e);--dsh-cl-tok-num:var(--shiki-token-constant,#79c0ff);--dsh-cl-tok-fn:var(--shiki-token-function,#d2a8ff);--dsh-cl-tok-lit:var(--shiki-token-constant,#79c0ff);--dsh-cl-tb-bg:var(--dsw-alias-bg-layer-3,rgba(28,30,36,.95));--dsh-cl-tb-fg:var(--dsw-alias-label-secondary,rgba(233,236,240,.9));--dsh-cl-tb-bd:rgba(255,255,255,.12);--dsh-cl-btn-hover:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.18));--dsh-cl-btn-active:rgba(59,130,246,.16);--dsh-cl-sel:rgba(103,160,254,.35);--dsh-cl-toast-bg:var(--dsw-alias-toast-bg,var(--dsw-alias-bg-layer-3,rgba(28,30,36,.93)));--dsh-cl-toast-fg:var(--dsw-alias-label-primary,rgba(240,242,246,.95));}" +
+				"body.dsh-cl-light{--dsh-cl-acc:var(--dsw-alias-link,#3b82f6);--dsh-cl-acc-soft:var(--dsw-alias-markdown-inline-code,rgba(59,130,246,.13));--dsh-cl-mkc:var(--dsw-alias-label-dimmed,rgba(127,127,127,.5));--dsh-cl-ok:var(--dsw-alias-state-success-primary,#16a34a);--dsh-cl-code-bg:var(--dsw-alias-markdown-code-block,#f6f8fa);--dsh-cl-tok-kw:var(--shiki-token-keyword,#cf222e);--dsh-cl-tok-str:var(--shiki-token-string,#0a3069);--dsh-cl-tok-com:var(--shiki-token-comment,#6e7781);--dsh-cl-tok-num:var(--shiki-token-constant,#0550ae);--dsh-cl-tok-fn:var(--shiki-token-function,#8250df);--dsh-cl-tok-lit:var(--shiki-token-constant,#0550ae);--dsh-cl-tb-bg:var(--dsw-alias-bg-layer-1,rgba(250,251,253,.97));--dsh-cl-tb-fg:var(--dsw-alias-label-secondary,rgba(28,32,40,.85));--dsh-cl-tb-bd:rgba(61,55,48,.125);--dsh-cl-btn-hover:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.18));--dsh-cl-btn-active:rgba(59,130,246,.16);--dsh-cl-sel:rgba(59,130,246,.28);--dsh-cl-toast-bg:var(--dsw-alias-toast-bg,var(--dsw-alias-bg-layer-1,rgba(250,251,253,.96)));--dsh-cl-toast-fg:var(--dsw-alias-label-primary,rgba(28,32,40,.92));}" +
 				// v0.3.1 派生层（用户拍板方案 A）：代码块/语言标签/胶囊底不再取消息区
 				// 变量——onepage 类皮肤把 --dsw-alias-markdown-code-block 定义成「页面
 				// 底色+透明」，在输入卡上叠加后与卡同色（深色实测 #211e1d 完全归零）。
@@ -1325,8 +1400,8 @@ window.__ModuleLoader__.load({
 				// 不支持 color-mix 的老内核回落基础层的 v0.3.0 观感。三个暖色源
 				// (#b9a06e/#8c6923/#a07837) 为逐值还原预览页拍板色的最小组合。
 				"@supports (background:color-mix(in srgb,red,blue)){" +
-					"body{--dsh-cl-code-bg:color-mix(in srgb,var(--dsh-cl-card-bg,#211e1d) 73%,#000);--dsh-cl-lang-bg:color-mix(in srgb,var(--dsh-cl-card-bg,#211e1d) 60%,#000);--dsh-cl-lang-fg:#8f877c;--dsh-cl-acc-soft:color-mix(in srgb,var(--dsh-cl-card-bg,#211e1d) 82%,#8a7f70);}" +
-					"body.dsh-cl-light{--dsh-cl-code-bg:color-mix(in srgb,var(--dsh-cl-card-bg,#ffffff) 80%,#b9a06e);--dsh-cl-lang-bg:color-mix(in srgb,var(--dsh-cl-card-bg,#ffffff) 80%,#8c6923);--dsh-cl-lang-fg:#8a8175;--dsh-cl-acc-soft:color-mix(in srgb,var(--dsh-cl-card-bg,#ffffff) 80%,#a07837);}" +
+					"body{--dsh-cl-code-bg:color-mix(in srgb,var(--dsh-cl-card-bg,#211e1d) 73%,#000);--dsh-cl-acc-soft:color-mix(in srgb,var(--dsh-cl-card-bg,#211e1d) 82%,#8a7f70);}" +
+					"body.dsh-cl-light{--dsh-cl-code-bg:color-mix(in srgb,var(--dsh-cl-card-bg,#ffffff) 80%,#b9a06e);--dsh-cl-acc-soft:color-mix(in srgb,var(--dsh-cl-card-bg,#ffffff) 80%,#a07837);}" +
 				"}" +
 				// 常驻工具栏（v0.2.14：输入卡外、卡正上方的独立条）：不再占输入框内部
 				// 高度——编辑器 padding 让位（v0.2.8 的 BAR_RESERVE）随 sticky 体系整体
@@ -1353,8 +1428,8 @@ window.__ModuleLoader__.load({
 				INPUT_SEL + "." + HOST + " p::after{-webkit-text-fill-color:currentColor;}" +
 				// 含 chip 段落整体恢复（KEEP，JS 打 class）：该段 overlay 只放空占位
 				INPUT_SEL + "." + HOST + " p." + KEEP + "{-webkit-text-fill-color:currentColor;}" +
-				// 代码段（编辑器）等宽：整框切换，与 overlay 渲染段同字体变量
-				INPUT_SEL + "." + MONO_ALL + "{font-family:var(--dsh-cl-code-font,var(--ds-font-family-code,monospace)) !important;}" +
+				// 代码字体同时作用于现有原生节点和它对应的绘制段。
+				INPUT_SEL + "." + HOST + " ." + MONO + "{font-family:var(--dsh-cl-code-font,var(--ds-font-family-code,monospace)) !important;}" +
 				// 按钮（v0.3.0：hover/焦点环/激活色跟随主题锚点）
 				".dsh-cl-btn{display:inline-flex;align-items:center;justify-content:center;width:27px;height:27px;border-radius:7px;border:1px solid transparent;background:transparent;color:inherit;cursor:pointer;padding:0;line-height:0;transition:background .15s ease,transform .1s ease;}" +
 				".dsh-cl-btn:hover{background:var(--dsh-cl-btn-hover,rgba(127,127,127,.18));}" +
@@ -1368,7 +1443,7 @@ window.__ModuleLoader__.load({
 				"." + EXPANDED + "{max-height:70vh !important;height:70vh !important;}" +
 				// 自建实时渲染层：铺满 grow、z:0（编辑器 z:1 盖其上，caret/选区可见）、点击穿透
 				"." + LIVE + "{position:absolute;inset:0;z-index:0;pointer-events:none;overflow:hidden;}" +
-				"." + LIVE + " div{margin:var(--dsh-cl-line-margin,0);}" +
+				"." + LIVE + " > div:not(.dsh-cl-row,.dsh-cl-bglayer){margin:var(--dsh-cl-line-margin,0);}" +
 				// 哨兵：零尺寸不占布局，读官方输入框继承字体链
 				"." + SENTINEL + "{position:absolute;width:0;height:0;overflow:hidden;pointer-events:none;}" +
 				// 行内渲染标签样式（作用于 overlay）。
@@ -1384,9 +1459,9 @@ window.__ModuleLoader__.load({
 
 				".dsh-cl-hmark{color:var(--dsh-cl-acc,#3b82f6);font-weight:inherit;-webkit-text-stroke:.45px currentColor;}" +
 				".dsh-cl-heading{font-weight:inherit;-webkit-text-stroke:.45px currentColor;}" +
-				".dsh-cl-qmark{color:var(--dsh-cl-acc,#3b82f6);}" +
+				".dsh-cl-qmark{color:var(--dsw-alias-label-secondary,#827769);}" +
 				".dsh-cl-quote{position:relative;z-index:0;}" +
-				".dsh-cl-quote::before{content:\"\";position:absolute;inset:0 -12px;background:rgba(127,127,127,.10);border-left:3px solid var(--dsh-cl-acc,#3b82f6);z-index:-1;}" +
+				".dsh-cl-quote::before{content:\"\";position:absolute;inset:0 -12px;background:rgba(127,127,127,.10);border-left:3px solid var(--dsw-alias-border-l4,#827769);z-index:-1;}" +
 				".dsh-cl-lmark{color:var(--dsh-cl-acc,#3b82f6);}" +
 				".dsh-cl-tmark{color:var(--dsh-cl-mkc,#8b949e);}" +
 				".dsh-cl-img{background:var(--dsh-cl-acc-soft,rgba(59,130,246,.13));color:var(--dsh-cl-acc,#3b82f6);border-radius:5px;padding:1px 5px;margin:0 -5px;}" +
@@ -1399,7 +1474,8 @@ window.__ModuleLoader__.load({
 				".dsh-cl-cline.dsh-cl-fence-open::before{border-radius:10px 10px 0 0;inset:2px -14px 0;}" +
 				".dsh-cl-cline.dsh-cl-fence-close::before{border-radius:0 0 10px 10px;inset:0 -14px 2px;}" +
 				".dsh-cl-fch{visibility:hidden;}" +
-				".dsh-cl-lang{position:absolute;right:26px;font-size:10px;line-height:1;padding:3px 7px;border-radius:5px;background:var(--dsh-cl-lang-bg,rgba(127,127,127,.3));border:1px solid rgba(255,255,255,.12);letter-spacing:.07em;text-transform:uppercase;color:var(--dsh-cl-lang-fg);pointer-events:none;}" +
+				".dsh-cl-lang{position:absolute;right:26px;font-size:11px;line-height:1;padding:3px 7px;border-radius:5px;background:#322920;border:1px solid var(--dsw-alias-border-l3,#82776955);letter-spacing:.07em;text-transform:uppercase;color:#d8c4aa;pointer-events:none;}" +
+				"body.dsh-cl-light .dsh-cl-lang{background:#ebdfcb;color:#59462f;}" +
 				// ===== 字符锚定渲染（v0.2）：定位字符段 + 背景块 =====
 				// 字符段：绝对定位画在编辑器字符 rect 上；字体继承 overlay（syncMetrics
 				// 复制官方度量）；样式类只改 paint（伪粗/染色/胶囊背景外扩），零 advance 变化。
@@ -1414,16 +1490,17 @@ window.__ModuleLoader__.load({
 				INPUT_SEL + "." + HOST + " " + TEXT_REF_SEL + ":hover{background:transparent !important;}" +
 				".dsh-cl-c.dsh-cl-codefont{font-family:var(--dsh-cl-code-font,var(--ds-font-family-code,monospace));}" +
 				".dsh-cl-c.dsh-cl-strong,.dsh-cl-c.dsh-cl-heading{font-weight:inherit;-webkit-text-stroke:.45px currentColor;}" +
-				".dsh-cl-c.dsh-cl-em{font-style:italic;}" +
+				".dsh-cl-c.dsh-cl-em{transform:skewX(-10deg);}" +
 				// cd/img 胶囊背景外扩：横向 padding+负 margin 互相抵消（advance 零变化）；
 				// 垂直同理必须 margin:-1px 抵消 padding-top:1px——段是绝对定位块，
 				// 只补横向会让段内文字整体下移 1px（E2E INV-3 实测 dy 恒 +1.00）。
-				".dsh-cl-c.dsh-cl-cd{color:var(--dsh-cl-acc,#3b82f6);background:var(--dsh-cl-acc-soft,rgba(59,130,246,.13));border-radius:5px;padding:1px 5px;margin:-1px -5px;}" +
-				".dsh-cl-c.dsh-cl-dl{text-decoration:line-through;opacity:.75;}" +
-				".dsh-cl-c.dsh-cl-lk{color:var(--dsh-cl-acc,#3b82f6);}" +
-				".dsh-cl-c.dsh-cl-mk{color:var(--dsh-cl-mkc,rgba(127,127,127,.5));}" +
+				".dsh-cl-c.dsh-cl-cd{background:var(--dsh-cl-acc-soft,rgba(127,127,127,.15));border-radius:5px;padding:1px 5px;margin:-1px -5px;}" +
+				".dsh-cl-c.dsh-cl-lk{color:var(--dsh-cl-acc,#3b82f6);text-decoration:underline;text-underline-offset:.17em;}" +
+				".dsh-cl-c.dsh-cl-dl{text-decoration-line:line-through;}" +
+				".dsh-cl-c.dsh-cl-lk.dsh-cl-dl{text-decoration-line:underline line-through;}" +
+				".dsh-cl-c.dsh-cl-mk,.dsh-cl-c.dsh-cl-rule{color:var(--dsh-cl-mkc,rgba(127,127,127,.5));}" +
 				".dsh-cl-c.dsh-cl-hmark{color:var(--dsh-cl-acc,#3b82f6);}" +
-				".dsh-cl-c.dsh-cl-qmark{color:var(--dsh-cl-acc,#3b82f6);}" +
+				".dsh-cl-c.dsh-cl-qmark{color:var(--dsw-alias-label-secondary,#827769);}" +
 				".dsh-cl-c.dsh-cl-lmark{color:var(--dsh-cl-acc,#3b82f6);}" +
 				// 任务列表勾选标记（[ ]/[x] 三字符胶囊；done 绿底+行内容划线由 dsh-cl-dl）
 				".dsh-cl-c.dsh-cl-task{color:var(--dsh-cl-mkc,rgba(127,127,127,.55));background:var(--dsh-cl-acc-soft,rgba(59,130,246,.12));border-radius:4px;padding:1px 3px;margin:-1px -3px;}" +
@@ -1434,7 +1511,8 @@ window.__ModuleLoader__.load({
 				// 隐身 = color:transparent（占位保留、光标对齐零风险）；圆点/复选框画在
 				// 字符段的伪元素上（段是 absolute 定位，伪元素相对段居中——宽度即原
 				// 标记字符宽度，无任何布局影响）。表格行/围栏行不经此形态（恒源码）。
-				".dsh-cl-c.dsh-cl-rd{color:transparent;}" +
+				".dsh-cl-c.dsh-cl-rd{color:transparent;text-decoration:none;}" +
+				".dsh-cl-c.dsh-cl-rd-check{background:none;}" +
 				".dsh-cl-c.dsh-cl-rd-bullet::after{content:\"\";position:absolute;left:50%;top:52%;transform:translate(-50%,-50%);width:.36em;height:.36em;border-radius:50%;background:var(--dsh-cl-mkc,#999);}" +
 				".dsh-cl-c.dsh-cl-rd-check::before{content:\"\";position:absolute;left:50%;top:52%;transform:translate(-50%,-50%);width:.85em;height:.85em;border-radius:.24em;box-sizing:border-box;border:1.5px solid var(--dsh-cl-mkc,#999);}" +
 				".dsh-cl-c.dsh-cl-rd-on::before{background:var(--dsh-cl-ok,#16a34a);border-color:var(--dsh-cl-ok,#16a34a);}" +
@@ -1449,7 +1527,8 @@ window.__ModuleLoader__.load({
 				".dsh-cl-bg{position:absolute;background:var(--dsh-cl-code-bg);pointer-events:none;}" +
 				".dsh-cl-bg-open{border-radius:10px 10px 0 0;}" +
 				".dsh-cl-bg-close{border-radius:0 0 10px 10px;}" +
-				".dsh-cl-qbg{position:absolute;background:rgba(127,127,127,.10);border-left:3px solid #3b82f6;pointer-events:none;}" +
+				".dsh-cl-qbg{position:absolute;background:rgba(127,127,127,.10);border-left:3px solid var(--dsw-alias-border-l4,#827769);pointer-events:none;}" +
+				".dsh-cl-rule-line{position:absolute;height:1px;background:var(--dsw-alias-border-l4,#827769);pointer-events:none;}" +
 				".dsh-cl-tok-kw{color:var(--dsh-cl-tok-kw);}" +
 				".dsh-cl-tok-str{color:var(--dsh-cl-tok-str);}" +
 				".dsh-cl-tok-com{color:var(--dsh-cl-tok-com);}" +
@@ -1469,6 +1548,685 @@ window.__ModuleLoader__.load({
 		//#endregion
 
 		//#region dsh-composer-live: DOM 工具
+		//#region dsh-composer-live: Markdown 阅读排版与草稿坐标
+		const readingTextRanges = new WeakMap();
+		const READING_RANGE = "[data-cl-start][data-cl-end]";
+		const READING_ATOMIC = "[data-cl-atomic]";
+		const READING_CARET_LINE = "[data-cl-caret-line]";
+		const READING_FENCE = "[data-cl-fence-line]";
+
+		function readingRange(node, start, end) {
+			node.dataset.clStart = start;
+			node.dataset.clEnd = end;
+			return node;
+		}
+
+		function readingElement(tag, start, end, className) {
+			const element = document.createElement(tag);
+			if (className) element.className = className;
+			return readingRange(element, start, end);
+		}
+
+		function readRange(node) {
+			if (!node) return null;
+			if (node.nodeType === 3) return readingTextRanges.get(node);
+			if (node.nodeType === 1 && node.matches(READING_RANGE)) {
+				return { start: Number(node.dataset.clStart), end: Number(node.dataset.clEnd) };
+			}
+			return null;
+		}
+
+		function readingBoundary(node, end = false) {
+			const range = readRange(node);
+			if (range || !node) return end ? range?.end : range?.start;
+			const child = end ? node.lastChild : node.firstChild;
+			return readingBoundary(child, end);
+		}
+
+		function appendReadingText(parent, text, start, end = start + text.length) {
+			if (!text) return;
+			const node = document.createTextNode(text);
+			readingTextRanges.set(node, { start, end });
+			parent.append(node);
+		}
+
+		function readingSourceOffset(root, node, offset) {
+			if (!node || !root.contains(node)) return null;
+			const range = readRange(node);
+			if (node.nodeType === 3 && range) {
+				const local = Math.min(node.length, Math.max(0, offset));
+				return range.start + Math.round((range.end - range.start) * local / node.length);
+			}
+			// DOM 光标位于元素边界时，优先取后一项的左端。比如链接后的光标在
+			// 右括号之后，即使阅读状态的文字与链接名挨在一起。
+			const after = node.childNodes[offset];
+			const before = node.childNodes[offset - 1];
+			return readingBoundary(after) ?? readingBoundary(before, true) ?? range?.start ?? readingBoundary(node) ?? null;
+		}
+
+		function readingPointForOffset(root, offset) {
+			if (!Number.isFinite(offset)) return null;
+			const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+			let previous = null;
+			for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+				const isText = node.nodeType === 3;
+				if (isText ? node.parentElement?.hidden : node.hidden) continue;
+				if (!isText && !node.matches(READING_ATOMIC)) continue;
+				const range = readRange(node);
+				if (!range) continue;
+				const point = (atEnd) => {
+					if (isText) return { node, offset: atEnd ? node.length : 0 };
+					if (node.matches(READING_CARET_LINE)) return { node, offset: 0, box: node };
+					const position = Array.prototype.indexOf.call(node.parentNode.childNodes, node);
+					return { node: node.parentNode, offset: position + Number(atEnd) };
+				};
+				if (offset < range.start) {
+					return previous && offset - previous.end <= range.start - offset ? previous.point : point(false);
+				}
+				if (offset === range.start && !isText && node.tagName === "BR" && previous?.end === offset) {
+					return previous.point;
+				}
+				if (offset < range.end || offset === range.start) {
+					if (!isText) return point(offset - range.start > range.end - offset);
+					const sourceLength = range.end - range.start;
+					const local = sourceLength ? Math.round((offset - range.start) * node.length / sourceLength) : 0;
+					return { node, offset: local };
+				}
+				previous = { point: point(true), end: range.end };
+			}
+			return previous?.point ?? null;
+		}
+
+		function readingBackticks(text) {
+			const nextRun = new Map();
+			const positions = Array.from(text.matchAll(/`+/g));
+			const seen = new Map();
+			for (let i = positions.length - 1; i >= 0; i--) {
+				const { 0: run, index } = positions[i];
+				const next = seen.get(run.length);
+				if (next != null) nextRun.set(index, next);
+				seen.set(run.length, index);
+			}
+			return nextRun;
+		}
+
+		function readingInlineTokens(text, allowLinks) {
+			const links = allowLinks ? new Map(Array.from(scanMarkdownLinks(text), link => [link.start, link])) : new Map();
+			const backticks = readingBackticks(text);
+			const tokens = [];
+			const marker = /[\\`*_~]/g;
+			let linkIndex = 0;
+			const linkStarts = [...links.keys()];
+			for (let offset = 0; offset < text.length;) {
+				while (linkStarts[linkIndex] < offset) linkIndex++;
+				marker.lastIndex = offset;
+				const nextMarker = marker.exec(text)?.index ?? text.length;
+				const start = Math.min(nextMarker, linkStarts[linkIndex] ?? text.length);
+				if (start > offset) tokens.push({ type: "text", start: offset, end: start });
+				if (start === text.length) break;
+				const link = links.get(start);
+				if (link) {
+					tokens.push({ type: link.image ? "text" : "link", ...link });
+					offset = link.end;
+					continue;
+				}
+				const character = text[start];
+				let end = start + 1;
+				if (character === "\\") {
+					const punctuation = /[!-/:-@\[-`{-~]/.test(text[end] || "");
+					if (punctuation) end++;
+					tokens.push({ type: "text", start: punctuation ? start + 1 : start, end });
+					offset = end;
+					continue;
+				}
+				while (text[end] === character) end++;
+				const close = character === "`" ? backticks.get(start) : undefined;
+				if (close != null) {
+					tokens.push({ type: "code", start, end: close + end - start, contentStart: end, contentEnd: close });
+					offset = close + end - start;
+					continue;
+				}
+				tokens.push({ type: character === "`" ? "text" : "delimiter", start, end, character });
+				offset = end;
+			}
+			return tokens;
+		}
+
+		function readingEmphasis(text, tokens) {
+			const format = new Map();
+			const openers = [];
+			const lastOf = new Map();
+			const pop = () => {
+				const opener = openers.pop();
+				lastOf.set(opener.character, opener.previous);
+			};
+			for (const token of tokens) {
+				if (token.type !== "delimiter") continue;
+				const { start, end, character } = token;
+				const left = text[start - 1] || " ";
+				const right = text[end] || " ";
+				const leftSpace = /\s/.test(left);
+				const rightSpace = /\s/.test(right);
+				const leftPunctuation = /[\p{P}\p{S}]/u.test(left);
+				const rightPunctuation = /[\p{P}\p{S}]/u.test(right);
+				const leftFlanking = !rightSpace && (!rightPunctuation || leftSpace || leftPunctuation);
+				const rightFlanking = !leftSpace && (!leftPunctuation || rightSpace || rightPunctuation);
+				const canOpen = leftFlanking && (character !== "_" || !rightFlanking || leftPunctuation);
+				const canClose = rightFlanking && (character !== "_" || !leftFlanking || rightPunctuation);
+				const minimum = character === "~" ? 2 : 1;
+				let closing = start;
+				while (canClose && end - closing >= minimum) {
+					const index = lastOf.get(character);
+					if (index == null) break;
+					const opener = openers[index];
+					const available = Math.min(opener.end - opener.start, end - closing);
+					// 三个星号或下划线同时包住整段时，粗体在外，斜体在内。
+					const triple = character !== "~" && available === 3 && opener.end - opener.start === 3 && end - closing === 3;
+					const length = available >= 2 && !triple ? 2 : 1;
+					const tag = character === "~" ? "del" : length === 2 ? "strong" : "em";
+					while (openers.length - 1 > index) pop();
+					opener.end -= length;
+					format.set(opener.end, { tag, length, end: closing + length });
+					format.set(closing, { length });
+					closing += length;
+					if (opener.end - opener.start < minimum) pop();
+				}
+				if (canOpen && end - closing >= minimum) {
+					const previous = lastOf.get(character);
+					lastOf.set(character, openers.length);
+					openers.push({ character, start: closing, end, previous });
+				}
+			}
+			return format;
+		}
+
+		function appendReadingInline(parent, text, base, allowLinks = true) {
+			const tokens = readingInlineTokens(text, allowLinks);
+			const format = readingEmphasis(text, tokens);
+			const parents = [parent];
+			for (const token of tokens) {
+				const current = parents[parents.length - 1];
+				const { type, start, end } = token;
+				if (type === "link") {
+					const element = readingElement("span", base + start, base + end, "dsh-cl-reading-link");
+					element.setAttribute("role", "button");
+					element.tabIndex = 0;
+					element.dataset.clLinkStart = base + start;
+					element.dataset.clLinkEnd = base + end;
+					element.dataset.clLinkLabel = token.label;
+					element.dataset.clLinkUrl = token.url;
+					appendReadingInline(element, token.label, base + start + 1, false);
+					current.append(element);
+				} else if (type === "code") {
+					const element = readingElement("code", base + start, base + end);
+					let { contentStart, contentEnd } = token;
+					if (text[contentStart] === " " && text[contentEnd - 1] === " " && /\S/.test(text.slice(contentStart, contentEnd))) {
+						contentStart++;
+						contentEnd--;
+					}
+					appendReadingText(element, text.slice(contentStart, contentEnd), base + contentStart);
+					current.append(element);
+				} else if (type === "delimiter") {
+					for (let i = start; i < end;) {
+						const style = format.get(i);
+						if (style?.tag) {
+							const element = readingElement(style.tag, base + i, base + style.end);
+							parents[parents.length - 1].append(element);
+							parents.push(element);
+						} else if (style) {
+							parents.pop();
+						} else {
+							let next = i + 1;
+							while (next < end && !format.has(next)) next++;
+							appendReadingText(parents[parents.length - 1], text.slice(i, next), base + i);
+							i = next;
+							continue;
+						}
+						i += style.length;
+					}
+				} else {
+					appendReadingText(current, text.slice(start, end), base + start);
+				}
+			}
+		}
+
+		function readingAtomic(tag, start, end) {
+			const element = readingElement(tag, start, end);
+			element.dataset.clAtomic = "";
+			return element;
+		}
+
+		function readingEmptyLine(tag, line, className) {
+			const element = readingElement(tag, line.start, line.end, className);
+			element.dataset.clCaretLine = "";
+			if (line.text) appendReadingText(element, line.text, line.start);
+			else element.dataset.clAtomic = "";
+			return element;
+		}
+
+		function appendReadingLines(parent, lines) {
+			lines.forEach((line, index) => {
+				if (index) {
+					const before = lines[index - 1];
+					parent.append(readingAtomic("br", before.end, before.next));
+				}
+				appendReadingInline(parent, line.text, line.start);
+			});
+		}
+
+		function readingLineSlice(line, count) {
+			return { ...line, text: line.text.slice(count), start: line.start + count };
+		}
+
+		function readingTableCells(line) {
+			const { text } = line;
+			const backticks = readingBackticks(text);
+			const delimiters = [];
+			for (let i = 0; i < text.length; i++) {
+				if (text[i] === "\\") i++;
+				else if (text[i] === "`") {
+					const end = backticks.get(i) ?? i;
+					i = end;
+					while (text[i + 1] === "`") i++;
+				} else if (text[i] === "|") delimiters.push(i);
+			}
+			if (!delimiters.length) return null;
+			const cells = [];
+			let from = 0;
+			for (const at of [...delimiters, text.length]) {
+				const raw = text.slice(from, at);
+				const leading = raw.length - raw.trimStart().length;
+				const content = raw.trim();
+				cells.push({ text: content, start: line.start + from + leading, end: line.start + from + leading + content.length });
+				from = at + 1;
+			}
+			if (!cells[0].text) cells.shift();
+			if (cells.length > 1 && !cells[cells.length - 1].text) cells.pop();
+			return cells;
+		}
+
+		function readingTableHead(lines, index) {
+			if (!lines[index + 1] || !lines[index + 1].text.includes("-")) return null;
+			const header = readingTableCells(lines[index]);
+			const divider = readingTableCells(lines[index + 1]);
+			if (!header?.length || divider?.length !== header.length || !divider.every(cell => /^:?-{3,}:?$/.test(cell.text))) return null;
+			return { header, alignments: divider.map(({ text }) => text.endsWith(":") ? (text.startsWith(":") ? "center" : "right") : "left") };
+		}
+
+		function appendReadingTable(parent, lines, index, { header, alignments }) {
+			const wrapper = readingElement("div", lines[index].start, lines[index + 1].end, "dsh-cl-reading-table");
+			const table = document.createElement("table");
+			const head = table.createTHead();
+			const body = table.createTBody();
+			const appendRow = (section, cells, line, heading) => {
+				const row = readingRange(section.insertRow(), line.start, line.end);
+				alignments.forEach((align, column) => {
+					const cell = cells[column] || { text: "", start: line.end, end: line.end };
+					const element = readingElement(heading ? "th" : "td", cell.start, cell.end);
+					element.style.textAlign = align;
+					if (heading) element.scope = "col";
+					if (cell.text) appendReadingInline(element, cell.text, cell.start);
+					else element.append(readingEmptyLine("span", cell, "dsh-cl-reading-empty"));
+					row.append(element);
+				});
+			};
+			appendRow(head, header, lines[index], true);
+			let next = index + 2;
+			while (next < lines.length && !readingBlockKind(lines[next].text)) {
+				const cells = readingTableCells(lines[next]);
+				if (!cells?.length || cells.length > header.length) break;
+				appendRow(body, cells, lines[next], false);
+				next++;
+			}
+			wrapper.dataset.clEnd = lines[next - 1].end;
+			wrapper.append(table);
+			parent.append(wrapper);
+			return next;
+		}
+
+		function readingBlockKind(text) {
+			if (!text.trim()) return "blank";
+			if (/^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/.test(text)) return "rule";
+			if (/^ {0,3}#{1,6}(?:[ \t]+|$)/.test(text)) return "heading";
+			if (/^ {0,3}>/.test(text)) return "quote";
+			if (/^ {0,3}(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)/.test(text)) return "list";
+			return null;
+		}
+
+		function readingListMarker(text) {
+			const match = /^([ \t]*)([-+*]|\d{1,9}[.)])([ \t]+|$)/.exec(text);
+			if (!match || readingBlockKind(text) === "rule") return null;
+			const [, prefix, symbol] = match;
+			return { indent: prefix.length, symbol, ordered: /^\d/.test(symbol), width: match[0].length };
+		}
+
+		function appendReadingList(parent, lines, index, depth) {
+			const first = readingListMarker(lines[index].text);
+			const list = readingElement(first.ordered ? "ol" : "ul", lines[index].start, lines[index].end, "dsh-cl-reading-list");
+			list.setAttribute("role", "list");
+			if (first.ordered) list.start = parseInt(first.symbol, 10);
+			let maxMarker = first.symbol.length;
+			let next = index;
+			while (next < lines.length) {
+				const line = lines[next];
+				const marker = readingListMarker(line.text);
+				if (!marker || marker.indent !== first.indent || marker.ordered !== first.ordered) break;
+				const firstLine = readingLineSlice(line, marker.width);
+				const task = /^\[([ xX])\](?:[ \t]+|$)/.exec(firstLine.text);
+				const item = readingElement("li", line.start, line.end);
+				const markerStart = line.start + marker.indent;
+				const decoration = readingElement("span", markerStart, firstLine.start, "dsh-cl-reading-marker");
+				const body = readingElement("div", firstLine.start, line.end, "dsh-cl-reading-item");
+				if (marker.ordered) {
+					maxMarker = Math.max(maxMarker, marker.symbol.length);
+					item.value = parseInt(marker.symbol, 10);
+				}
+				if (task) {
+					const checkbox = readingAtomic("span", firstLine.start, firstLine.start + 3);
+					const checked = task[1] !== " ";
+					checkbox.className = "dsh-cl-reading-checkbox";
+					checkbox.setAttribute("role", "checkbox");
+					checkbox.setAttribute("aria-checked", String(checked));
+					checkbox.setAttribute("aria-label", "待办事项");
+					checkbox.tabIndex = 0;
+					checkbox.dataset.clTaskOffset = firstLine.start + 1;
+					decoration.append(checkbox);
+					decoration.dataset.clEnd = firstLine.start + 3;
+					if (checked) item.classList.add("dsh-cl-reading-done");
+				} else {
+					decoration.setAttribute("aria-hidden", "true");
+					appendReadingText(decoration, marker.ordered ? marker.symbol : "•", markerStart);
+				}
+				const inner = [task ? readingLineSlice(firstLine, task[0].length) : firstLine];
+				let last = next++;
+				while (next < lines.length) {
+					const current = lines[next];
+					const blank = !current.text.trim();
+					if (blank) { next++; continue; }
+					const indent = /^[ \t]*/.exec(current.text)[0].length;
+					if (indent <= first.indent) break;
+					for (let i = last + 1; i < next; i++) inner.push(lines[i]);
+					inner.push(readingLineSlice(current, Math.min(indent, marker.width)));
+					last = next++;
+				}
+				const following = next < lines.length && readingListMarker(lines[next].text);
+				if (!following || following.indent !== first.indent || following.ordered !== first.ordered) next = last + 1;
+				item.dataset.clEnd = body.dataset.clEnd = lines[last].end;
+				appendReadingBlocks(body, inner, depth + 1);
+				if (!body.childNodes.length) body.append(readingEmptyLine("div", inner[0], "dsh-cl-reading-blank"));
+				item.append(decoration, body);
+				list.append(item);
+				list.dataset.clEnd = lines[last].end;
+			}
+			list.style.setProperty("--dsh-cl-reading-marker-width", `max(1.1em, ${maxMarker}ch)`);
+			parent.append(list);
+			return next;
+		}
+
+		function appendReadingCode(parent, lines, { start, end, lang, fence }) {
+			const first = lines[start];
+			const last = lines[end];
+			const wrapper = readingElement("div", first.start, last.end, "dsh-cl-reading-code");
+			wrapper.append(readingFence(first, "open"));
+			if (lang) {
+				const typed = fence.lang || "";
+				const langAt = typed ? first.start + first.text.toLowerCase().lastIndexOf(typed.toLowerCase()) : first.start;
+				const langEnd = typed ? langAt + typed.length : first.end;
+				const badge = readingElement("span", langAt, langEnd, "dsh-cl-reading-language");
+				appendReadingText(badge, typed || lang, langAt, langEnd);
+				wrapper.append(badge);
+			}
+			const pre = readingElement("pre", first.next, last.start);
+			const code = readingElement("code", first.next, last.start);
+			const template = document.createElement("template");
+			for (let i = start + 1; i < end; i++) {
+				const line = lines[i];
+				const rowClass = "dsh-cl-reading-code-line";
+				if (!line.text.trim()) {
+					code.append(readingEmptyLine("span", line, rowClass));
+				} else {
+					const row = readingElement("span", line.start, line.end, rowClass);
+					// highlightLine 只产出已转义的源码及固定类别的着色 span。
+					template.innerHTML = highlightLine(line.text, lang);
+					if (template.content.textContent === line.text) {
+						const walker = document.createTreeWalker(template.content, NodeFilter.SHOW_TEXT);
+						let offset = line.start;
+						for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+							readingTextRanges.set(node, { start: offset, end: offset + node.length });
+							offset += node.length;
+						}
+						row.append(template.content);
+					} else {
+						appendReadingText(row, line.text, line.start);
+					}
+					code.append(row);
+				}
+				if (i + 1 < end) {
+					// 行容器已经产生换行，保留纯文本行分隔供代码内容检查。
+					const breakText = document.createElement("span");
+					breakText.hidden = true;
+					breakText.textContent = "\n";
+					code.append(breakText);
+				}
+			}
+			if (!code.childNodes.length) {
+				const spacer = document.createElement("span");
+				spacer.className = "dsh-cl-reading-code-line";
+				code.append(spacer);
+			}
+			pre.append(code);
+			wrapper.append(pre, readingFence(last, "close"));
+			parent.append(wrapper);
+		}
+
+		function readingFence(line, side) {
+			const element = readingElement("span", line.start, line.end, "dsh-cl-reading-fence");
+			element.dataset.clFenceLine = side;
+			element.hidden = true;
+			appendReadingText(element, line.text, line.start);
+			return element;
+		}
+
+		function appendReadingBlocks(parent, lines, depth = 0) {
+			if (depth >= 20) {
+				appendReadingLines(parent, lines);
+				return;
+			}
+			const codeBlocks = new Map(scanCodeBlocks(lines.map(line => line.text))
+				.filter(block => block.end != null)
+				.map(block => [block.start, block]));
+			for (let index = 0; index < lines.length;) {
+				const line = lines[index];
+				const code = codeBlocks.get(index);
+				const kind = readingBlockKind(line.text);
+				if (code) {
+					const lang = code.lang || guessLang(lines.slice(index + 1, code.end).map(part => part.text).join("\n"));
+					appendReadingCode(parent, lines, { ...code, lang });
+					index = code.end + 1;
+				} else if (kind === "blank") {
+					parent.append(readingEmptyLine("div", line, "dsh-cl-reading-blank"));
+					index++;
+				} else if (kind === "heading") {
+					const [prefix, hashes] = /^ {0,3}(#{1,6})[ \t]*/.exec(line.text);
+					const start = prefix.length;
+					const text = line.text.slice(start).replace(/(?:^|[ \t]+)#+[ \t]*$/, "");
+					const heading = readingElement(`h${hashes.length}`, line.start, line.end);
+					if (text) appendReadingInline(heading, text, line.start + start);
+					else heading.append(readingEmptyLine("span", { text: "", start: line.end, end: line.end }, "dsh-cl-reading-empty"));
+					parent.append(heading);
+					index++;
+				} else if (kind === "rule") {
+					parent.append(readingAtomic("hr", line.start, line.end));
+					index++;
+				} else if (kind === "quote") {
+					const quote = readingElement("blockquote", line.start, line.end);
+					const inner = [];
+					for (let prefix = /^ {0,3}>[ \t]?/.exec(lines[index]?.text ?? ""); prefix; prefix = /^ {0,3}>[ \t]?/.exec(lines[index]?.text ?? "")) {
+						inner.push(readingLineSlice(lines[index++], prefix[0].length));
+					}
+					quote.dataset.clEnd = inner[inner.length - 1].end;
+					appendReadingBlocks(quote, inner, depth + 1);
+					parent.append(quote);
+				} else if (kind === "list") {
+					index = appendReadingList(parent, lines, index, depth);
+				} else {
+					const table = readingTableHead(lines, index);
+					if (table) {
+						index = appendReadingTable(parent, lines, index, table);
+						continue;
+					}
+					let end = index + 1;
+					while (end < lines.length && !codeBlocks.has(end) && !readingBlockKind(lines[end].text) && !readingTableHead(lines, end)) end++;
+					const paragraph = readingElement("p", line.start, lines[end - 1].end);
+					appendReadingLines(paragraph, lines.slice(index, end));
+					parent.append(paragraph);
+					index = end;
+				}
+			}
+		}
+
+		function buildReadingSurface(src) {
+			const fragment = document.createDocumentFragment();
+			if (!src) return fragment;
+			const lines = [];
+			let start = 0;
+			for (const match of src.matchAll(/\r\n|\n/g)) {
+				const end = match.index;
+				const next = end + match[0].length;
+				lines.push({ text: src.slice(start, end), start, end, next });
+				start = next;
+			}
+			lines.push({ text: src.slice(start), start, end: src.length, next: src.length });
+			appendReadingBlocks(fragment, lines);
+			return fragment;
+		}
+
+		function readingSurfaceCss() {
+			return `
+				.dsh-cl-reading {
+					--dsh-cl-r-code: #3a302b;
+					--dsh-cl-r-paper: #2b2725;
+					--dsh-cl-r-ink-code: #ebdfcd;
+					--dsh-cl-r-muted: #c4b9aa;
+					--dsh-cl-r-rule: #63554a;
+					--dsh-cl-r-quote: #948474;
+					--dsh-cl-r-link: var(--dsw-alias-link, #9bdbce);
+					--dsh-cl-r-mono: "Maple Mono NF CN", "Cascadia Mono", Consolas, monospace;
+					--dsh-cl-r-area: color-mix(in srgb, currentColor 8%, transparent);
+					--dsh-cl-tok-kw: #e9a3c7;
+					--dsh-cl-tok-str: #b5cc96;
+					--dsh-cl-tok-com: #bfb1a4;
+					--dsh-cl-tok-num: #f2ba91;
+					--dsh-cl-tok-fn: #a9d2e3;
+					--dsh-cl-tok-lit: var(--dsh-cl-tok-num);
+					box-sizing: border-box; min-width: 0; max-width: 100%;
+					font-family: "HarmonyOS Sans SC", "Microsoft YaHei", system-ui, sans-serif;
+					line-height: 1.64; overflow-wrap: anywhere; white-space: pre-wrap;
+					user-select: text; cursor: text;
+				}
+				body.dsh-cl-light .dsh-cl-reading {
+					--dsh-cl-r-code: #efeae1;
+					--dsh-cl-r-paper: #faf7f1;
+					--dsh-cl-r-ink-code: #4a4035;
+					--dsh-cl-r-muted: #645d53;
+					--dsh-cl-r-rule: #d8cfc0;
+					--dsh-cl-r-quote: #a99c89;
+					--dsh-cl-r-link: var(--dsw-alias-link, #0b574e);
+					--dsh-cl-tok-kw: #8a3e65;
+					--dsh-cl-tok-str: #426233;
+					--dsh-cl-tok-com: #665e52;
+					--dsh-cl-tok-num: #8b4c2d;
+					--dsh-cl-tok-fn: #2a5e75;
+				}
+				.dsh-cl-reading :where(p, ul, ol, blockquote) { margin: .56em 0; }
+				.dsh-cl-reading > :first-child, .dsh-cl-reading :where(blockquote, .dsh-cl-reading-item) > :first-child { margin-block-start: 0; }
+				.dsh-cl-reading > :last-child, .dsh-cl-reading :where(blockquote, .dsh-cl-reading-item) > :last-child { margin-block-end: 0; }
+				.dsh-cl-reading :is(h1,h2,h3,h4,h5,h6) { margin: .7em 0 .18em; line-height: 1.34; font-weight: 700; }
+				.dsh-cl-reading :is(h1,h2,h3,h4,h5,h6) + p { margin-block-start: .2em; }
+				.dsh-cl-reading h1 { font-size: 1.35em; }
+				.dsh-cl-reading h2 { font-size: 1.19em; }
+				.dsh-cl-reading h3 { font-size: 1.08em; }
+				.dsh-cl-reading :is(h4,h5,h6) { font-size: 1em; }
+				.dsh-cl-reading strong { font-weight: 700; }
+				.dsh-cl-reading em { font-style: italic; }
+				.dsh-cl-reading del { text-decoration: line-through; }
+				.dsh-cl-reading :not(pre) > code {
+					padding: .08em .32em; border-radius: 4px;
+					background: var(--dsh-cl-r-code); color: var(--dsh-cl-r-ink-code);
+					font-family: var(--dsh-cl-r-mono); font-size: .91em;
+					-webkit-box-decoration-break: clone; box-decoration-break: clone;
+				}
+				.dsh-cl-reading .dsh-cl-reading-list { padding: 0; list-style: none; }
+				.dsh-cl-reading .dsh-cl-reading-list > li {
+					display: grid; grid-template-columns: var(--dsh-cl-reading-marker-width) minmax(0, 1fr);
+					gap: .45em; align-items: start; margin: .16em 0; padding: 0;
+				}
+				.dsh-cl-reading .dsh-cl-reading-marker {
+					text-align: end; font-variant-numeric: tabular-nums; color: var(--dsh-cl-r-muted);
+				}
+				.dsh-cl-reading .dsh-cl-reading-item > .dsh-cl-reading-list { margin-block: .14em 0; }
+				.dsh-cl-reading .dsh-cl-reading-checkbox {
+					display: inline-grid; place-items: center; vertical-align: -.04em;
+					box-sizing: border-box; width: .95em; height: .95em; border: 1px solid currentColor;
+					border-radius: .18em; color: var(--dsh-cl-r-link); cursor: pointer;
+				}
+				.dsh-cl-reading .dsh-cl-reading-checkbox[aria-checked="true"] { background: var(--dsh-cl-r-link); }
+				.dsh-cl-reading .dsh-cl-reading-checkbox[aria-checked="true"]::after {
+					content: ""; width: .47em; height: .26em; transform: translateY(-.06em) rotate(-45deg);
+					border-inline-start: 2px solid var(--dsh-cl-r-paper); border-block-end: 2px solid var(--dsh-cl-r-paper);
+				}
+				.dsh-cl-reading .dsh-cl-reading-done > .dsh-cl-reading-item > :not(ul,ol) {
+					text-decoration: line-through; color: var(--dsh-cl-r-muted);
+				}
+				.dsh-cl-reading .dsh-cl-reading-done > .dsh-cl-reading-item > p code { color: inherit; text-decoration: line-through; }
+				.dsh-cl-reading blockquote {
+					padding: .28em .62em; border-inline-start: 2px solid var(--dsh-cl-r-quote); background: var(--dsh-cl-r-area);
+				}
+				.dsh-cl-reading hr { margin: .73em 0; border: 0; border-block-start: 1px solid var(--dsh-cl-r-rule); }
+				.dsh-cl-reading .dsh-cl-reading-link { color: var(--dsh-cl-r-link); text-decoration: underline; text-underline-offset: .16em; cursor: pointer; }
+				.dsh-cl-reading .dsh-cl-reading-link:hover { background: var(--dsh-cl-r-area); }
+				.dsh-cl-reading :is(.dsh-cl-reading-link,.dsh-cl-reading-checkbox):focus-visible {
+					outline: 2px solid var(--dsh-cl-r-link); outline-offset: 2px;
+				}
+				.dsh-cl-reading :is(.dsh-cl-reading-code,.dsh-cl-reading-table) {
+					box-sizing: border-box; max-width: 100%; margin-block: .55em;
+					border: 1px solid var(--dsh-cl-r-rule); border-radius: 6px;
+				}
+				.dsh-cl-reading .dsh-cl-reading-code { background: var(--dsh-cl-r-code); }
+				.dsh-cl-reading .dsh-cl-reading-language {
+					display: block; padding: 3px 9px; border-block-end: 1px solid var(--dsh-cl-r-rule);
+					color: var(--dsh-cl-r-muted); font: 12px/1.6 var(--dsh-cl-r-mono);
+				}
+				.dsh-cl-reading .dsh-cl-reading-fence {
+					display: block; padding: 3px 9px; color: var(--dsh-cl-r-muted);
+					font: 12px/1.6 var(--dsh-cl-r-mono); white-space: pre-wrap;
+				}
+				.dsh-cl-reading .dsh-cl-reading-fence[data-cl-fence-line="open"] { border-block-end: 1px solid var(--dsh-cl-r-rule); }
+				.dsh-cl-reading .dsh-cl-reading-fence[data-cl-fence-line="close"] { border-block-start: 1px solid var(--dsh-cl-r-rule); }
+				.dsh-cl-reading :is(.dsh-cl-reading-fence,.dsh-cl-reading-language)[hidden] { display: none !important; }
+				.dsh-cl-reading pre {
+					box-sizing: border-box; max-width: 100%; margin: 0; padding: 7px 9px;
+					overflow-x: auto; white-space: pre; overflow-wrap: normal; tab-size: 2;
+					color: var(--dsh-cl-r-ink-code); font: .89em/1.58 var(--dsh-cl-r-mono);
+				}
+				.dsh-cl-reading pre > code { display: block; font: inherit; color: inherit; padding: 0; background: transparent; }
+				.dsh-cl-reading .dsh-cl-reading-code-line { display: block; min-block-size: 1lh; }
+				.dsh-cl-reading .dsh-cl-reading-table { overflow-x: auto; }
+				.dsh-cl-reading table { width: 100%; border-collapse: collapse; font-size: .93em; white-space: normal; }
+				.dsh-cl-reading :is(td,th) {
+					min-width: 7em; padding: .27em .62em; vertical-align: top;
+					border-block-end: 1px solid var(--dsh-cl-r-rule);
+				}
+				.dsh-cl-reading th { background: var(--dsh-cl-r-paper); font-weight: 700; }
+				.dsh-cl-reading tbody tr:last-child td { border-block-end: 0; }
+				.dsh-cl-reading :is(.dsh-cl-reading-blank,.dsh-cl-reading-empty) { display: block; min-block-size: 1lh; }
+				.dsh-cl-reading .dsh-cl-reading-blank + * { margin-block-start: 0; }
+				.dsh-cl-reading :has(+ .dsh-cl-reading-blank) { margin-block-end: 0; }
+				.dsh-cl-reading ::selection { background: var(--dsh-cl-sel); }
+			`;
+		}
+		//#endregion
+
 		function findCard() {
 			return document.querySelector(CARD_SEL);
 		}
@@ -1602,23 +2360,22 @@ window.__ModuleLoader__.load({
 		}
 
 		/**
-		 * DOM Selection 某端（node, offset）→ 投影 offset。锚表顺序累计，端点在
-		 * 文本节点上取其锚起点 + offset；端点在元素上（选区端在元素边界）按
-		 * 「该元素子树首个文本锚起点」近似。不在编辑器内返回 null。
+		 * DOM Selection 某端（node, offset）→ 投影 offset。文本端点按字符数，
+		 * 元素端点按子节点位置，保留文本和换行锚之间的边界。
 		 */
 		function offsetFromSelection(input, anchors, node, off) {
 			if (!node || !input.contains(node)) return null;
+			const onElement = node.nodeType === Node.ELEMENT_NODE;
+			const nextChild = onElement ? node.childNodes[off] : null;
 			let acc = 0;
 			for (const a of anchors) {
-				if (a.kind === "text") {
-					if (a.node === node) return acc + Math.min(off, a.len);
-					if (a.node.parentElement === node) return acc; // 端点在父元素 offset=0 的保守近似
-					acc += a.len;
-				} else {
-					if (a.el === node) return acc; // 端点恰在 br/chip 元素上
-					if (node.nodeType === Node.ELEMENT_NODE && (a.kind === "chip") && a.el.contains(node)) return acc;
-					acc += 1;
-				}
+				const anchorNode = a.node || a.el;
+				if (a.kind === "text" && anchorNode === node) return acc + Math.min(off, a.len);
+				if ((a.kind === "br" && anchorNode === node) || (a.kind === "chip" && anchorNode.contains(node))) return acc;
+				if (nextChild && (nextChild === anchorNode || nextChild.compareDocumentPosition(anchorNode) & Node.DOCUMENT_POSITION_FOLLOWING)) return acc;
+				if (onElement && !nextChild && !node.contains(anchorNode)
+					&& node.compareDocumentPosition(anchorNode) & Node.DOCUMENT_POSITION_FOLLOWING) return acc;
+				acc += a.len;
 			}
 			return acc;
 		}
@@ -1644,11 +2401,15 @@ window.__ModuleLoader__.load({
 					}
 					acc += a.len;
 				} else {
-					acc += 1;
-					if (absOffset <= acc) {
-						try { range.setStartAfter(a.el); } catch (err) { return null; }
+					if (absOffset <= acc + 1) {
+						try {
+							if (absOffset <= acc) range.setStartBefore(a.el);
+							else if (a.kind === "para") range.setStart(a.el, 0);
+							else range.setStartAfter(a.el);
+						} catch (err) { return null; }
 						return range;
 					}
+					acc += 1;
 				}
 			}
 			// 超尾：落在最后一个文本锚尾
@@ -1699,7 +2460,7 @@ window.__ModuleLoader__.load({
 
 	function syncMetrics(input, ov) {
 			const cs = getComputedStyle(input);
-			const fp = input.querySelector(":scope > p");
+			const fp = input.querySelector(":scope > p:not(." + MONO + ")");
 			const fc = fp ? getComputedStyle(fp) : cs;
 			let color = cs.color;
 			if (!color || color === "transparent" || color === "rgba(0, 0, 0, 0)") {
@@ -1727,10 +2488,382 @@ window.__ModuleLoader__.load({
 		 * 官方文字与渲染段同字体同坐标，来回切换无视觉跳变。 */
 		function stripToOfficial(card, input, ov) {
 			input.classList.remove(HOST);
-			input.classList.remove(MONO_ALL);
+			clearCodeFonts(input);
 			input.querySelectorAll("." + KEEP).forEach((el) => el.classList.remove(KEEP));
 			ov.innerHTML = "";
 			card.__dshClRenderSig = ""; // 兜底/源码态不入签名（退出时全量恢复）
+		}
+
+		function clearCodeFonts(input) {
+			for (const el of input.__dshClCodeHosts || []) el.classList.remove(MONO);
+			input.__dshClCodeHosts = null;
+		}
+
+		/** 给现有原生节点设字体。一个文字宿主混有代码和正文时，它们继续共用原字体。 */
+		function markCodeFonts(input, anchors, states, lines) {
+			if (!states.some((st) => st.inCode)) {
+				clearCodeFonts(input);
+				return "";
+			}
+			const hosts = new Map();
+			const runs = [];
+			let row = 0, col = 0;
+			for (const anchor of anchors) {
+				if (anchor.kind === "chip") { col++; continue; }
+				if (anchor.kind !== "text") { row++; col = 0; continue; }
+				const host = anchor.node.parentElement;
+				const parts = anchor.node.nodeValue.split("\n");
+				for (let i = 0; i < parts.length; i++) {
+					if (i) { row++; col = 0; }
+					const len = parts[i].length;
+					if (!len) continue;
+					if (!hosts.has(host)) {
+						// 只标记自身承载文字的节点，避免字体沿树传到其它内容。
+						hosts.set(host, host !== input && Array.from(host.children).every((child) => child.tagName === "BR"));
+					}
+					if (!states[row].inCode || paraHasChip(lines[row])) hosts.set(host, false);
+					runs.push({ host, row, start: col, end: col + len });
+					col += len;
+				}
+			}
+			const next = new Set();
+			for (const [host, eligible] of hosts) {
+				if (!eligible) continue;
+				host.classList.add(MONO);
+				next.add(host);
+			}
+			for (const prev of input.__dshClCodeHosts || []) {
+				if (!next.has(prev)) prev.classList.remove(MONO);
+			}
+			input.__dshClCodeHosts = next;
+
+			// 整行等宽时签名与字符数无关，代码内普通输入仍可复用其它行的度量。
+			const fontRuns = [];
+			for (const run of runs) {
+				if (!next.has(run.host)) continue;
+				const prev = fontRuns[fontRuns.length - 1];
+				if (prev && prev.row === run.row && prev.end === run.start) prev.end = run.end;
+				else fontRuns.push(run);
+			}
+			return fontRuns.map(({ row, start, end }) =>
+				start === 0 && end === lines[row].length ? String(row) : row + ":" + start + "-" + end
+			).join(",");
+		}
+
+		// 排版层只保存视图和原文位置。焦点、粘贴、撤销、草稿和发送始终由同一个官方输入框管理。
+		function readingLayoutCss() {
+			return `
+				.dsh-cl-reading[hidden], .dsh-cl-reading-caret[hidden] { display:none!important }
+				.dsh-cl-reading { position:relative; padding:var(--cl-reading-padding,0); }
+				.dsh-cl-reading-on { position:relative }
+				.dsh-cl-reading-on > [data-composer-input] { position:absolute!important; inset:0 0 auto!important; width:100%!important; max-height:100%!important; overflow:clip!important; opacity:0!important; pointer-events:none!important; }
+				.dsh-cl-reading-on > .dsh-cl-live, .dsh-cl-reading-on > .dsh-cl-sentinel { visibility:hidden }
+				.dsh-cl-reading-caret { position:absolute; pointer-events:none; width:1.5px; background:currentColor; z-index:2; }
+				.dsh-cl-link-editor { box-sizing:border-box; width:min(26rem,90vw); padding:1rem; border:1px solid #938675; border-radius:.65rem; background:var(--dsh-cl-card-bg,Canvas); color:CanvasText; color-scheme:inherit; }
+				.dsh-cl-link-editor h3 { margin:0 0 .7em; font-size:1.05em }
+				.dsh-cl-link-editor label { display:grid; gap:.25em; margin:.65em 0 }
+				.dsh-cl-link-editor input { font:inherit; color:inherit; padding:.4em; min-width:0; border:1px solid #938675; border-radius:.3em; background:transparent }
+				.dsh-cl-link-editor footer { display:flex; justify-content:flex-end; gap:.55em; margin-top:1em }
+				.dsh-cl-link-editor button { font:inherit; padding:.3em .7em; cursor:pointer; }
+				.dsh-cl-link-editor::backdrop { background:#16120e55 }`;
+		}
+
+		function hideReading(card) {
+			const view = card.__dshClReading;
+			if (!view) return;
+			view.hidden = true;
+			view.parentElement?.classList.remove("dsh-cl-reading-on");
+			if (card.__dshClReadCaret) card.__dshClReadCaret.hidden = true;
+		}
+
+		function editReadingRange(card, input, original, start, end, text) {
+			if (findCard() !== card || card.querySelector(INPUT_SEL) !== input || !input.isContentEditable
+				|| anchorsText(buildAnchors(input)) !== original) return false;
+			input.focus({ preventScroll: true });
+			setSelectionByOffset(input, start, end);
+			queueInputEdit(card, input, { start, end, insert:text, paste:true, cursor:start + text.length });
+			return true;
+		}
+
+		function activateReadingControl(card, input, control) {
+			const src = card.__dshClReading.__source;
+			if (control.hasAttribute("data-cl-task-offset")) {
+				const pos = Number(control.dataset.clTaskOffset);
+				editReadingRange(card, input, src, pos, pos + 1, src[pos] === " " ? "x" : " ");
+				return;
+			}
+			card.__dshClLinkDialog?.close();
+			const { clLinkStart, clLinkEnd, clLinkLabel, clLinkUrl } = control.dataset;
+			const dialog = document.createElement("dialog");
+			dialog.className = "dsh-cl-link-editor";
+			dialog.setAttribute("aria-label", "编辑链接");
+			dialog.innerHTML = '<form><h3>编辑链接</h3><label>名称<input name="label" required></label><label>地址<input name="url" required></label><footer><button type="button">取消</button><button type="submit">保存</button></footer></form>';
+			const form = dialog.firstElementChild;
+			const label = form.elements.namedItem("label");
+			const url = form.elements.namedItem("url");
+			label.value = clLinkLabel;
+			url.value = clLinkUrl;
+			form.querySelector('[type="button"]').onclick = () => dialog.close();
+			form.oninput = () => { label.setCustomValidity(""); url.setCustomValidity(""); };
+			form.onsubmit = (event) => {
+				event.preventDefault();
+				const address = url.value.trim();
+				const replacement = "[" + label.value + "](" + address + ")";
+				const parsed = Array.from(scanMarkdownLinks(replacement))[0];
+				if (!safeHref(address) || !parsed || parsed.end !== replacement.length || parsed.label !== label.value || parsed.url !== address) {
+					url.setCustomValidity("请检查链接名称、地址以及括号是否成对。");
+					form.reportValidity();
+					return;
+				}
+				dialog.close();
+				if (!editReadingRange(card, input, src, Number(clLinkStart), Number(clLinkEnd), replacement)) toast(card, "草稿已变化，请重新选择链接");
+			};
+			dialog.addEventListener("close", () => {
+				dialog.remove();
+				if (card.__dshClLinkDialog === dialog) card.__dshClLinkDialog = null;
+			}, { once:true });
+			document.body.append(dialog);
+			card.__dshClLinkDialog = dialog;
+			dialog.showModal();
+			label.select();
+		}
+
+		function readingHit(view, x, y) {
+			const range = document.caretRangeFromPoint?.(x, y);
+			const line = document.elementFromPoint(x, y)?.closest(READING_CARET_LINE);
+			if (line && view.contains(line) && (!range || !line.contains(range.startContainer))) return readRange(line).start;
+			return range ? readingSourceOffset(view, range.startContainer, range.startOffset) : null;
+		}
+
+		function setActiveReadingFence(view, fence) {
+			if (fence === view.__fence) return;
+			if (view.__fence) {
+				const previous = view.__fence;
+				previous.hidden = true;
+				if (previous.dataset.clFenceLine === "open" && previous.nextElementSibling?.matches(".dsh-cl-reading-language")) {
+					previous.nextElementSibling.hidden = false;
+				}
+			}
+			view.__fence = fence;
+			if (fence) {
+				fence.hidden = false;
+				if (fence.dataset.clFenceLine === "open" && fence.nextElementSibling?.matches(".dsh-cl-reading-language")) {
+					fence.nextElementSibling.hidden = true;
+				}
+			}
+		}
+
+		function editableReadingPoint(view, src, pos) {
+			if (view.__point?.pos === pos && view.__point.src === src) return view.__point.value;
+			const fence = Array.from(view.querySelectorAll(READING_FENCE)).find((line) => {
+				const { start, end } = readRange(line);
+				return start <= pos && pos <= end;
+			});
+			setActiveReadingFence(view, fence);
+			const token = view.__token;
+			if (token && (pos < token.start || pos > token.end || !token.raw.isConnected)) {
+				if (token.raw.parentNode) token.raw.replaceWith(token.formatted);
+				view.__token = null;
+			}
+			let point = readingPointForOffset(view, pos);
+			if (point && readingSourceOffset(view, point.node, point.offset) !== pos) {
+				// 在隐藏的星号、反引号或网址中打字时，只展开包含光标的那一个行内元素。
+				let formatted;
+				for (const el of view.querySelectorAll("strong,em,del,:not(pre) > code[data-cl-start],[data-cl-link-start]")) {
+					if (Number(el.dataset.clStart) <= pos && pos <= Number(el.dataset.clEnd)) formatted = el;
+				}
+				if (formatted) {
+					const start = Number(formatted.dataset.clStart), end = Number(formatted.dataset.clEnd);
+					const raw = readingElement("span", start, end);
+					appendReadingText(raw, src.slice(start, end), start);
+					formatted.replaceWith(raw);
+					view.__token = { formatted, raw, start, end };
+					point = { node:raw.firstChild, offset:pos - start };
+				} else point = null;
+			}
+			view.__point = { src, pos, value:point };
+			return point;
+		}
+
+		function readingCaretRect(point) {
+			if (point.box) return point.box.getBoundingClientRect();
+			const range = document.createRange();
+			range.setStart(point.node, point.offset);
+			range.collapse(true);
+			return range.getClientRects()[0];
+		}
+
+		function mountReading(card, input) {
+			const view = document.createElement("div");
+			view.className = "dsh-cl-reading";
+			view.hidden = true;
+			const caret = document.createElement("span");
+			caret.className = "dsh-cl-reading-caret";
+			caret.setAttribute("aria-hidden", "true");
+			caret.hidden = true;
+			input.before(view, caret);
+			card.__dshClReading = view;
+			card.__dshClReadCaret = caret;
+			const controls = "[data-cl-link-start],[data-cl-task-offset]";
+			const finishPointer = (e) => {
+				const press = view.__dragStart;
+				if (!press || e.pointerId !== press.id) return;
+				press.events.abort();
+				view.__dragStart = null;
+				if (e.type === "pointercancel" || !view.isConnected || !input.isConnected) return;
+				const drag = Math.hypot(e.clientX - press.x, e.clientY - press.y) > 4;
+				const inside = view.contains(e.target);
+				const control = inside && e.target.closest(controls);
+				if (!drag && control && !e.shiftKey) { activateReadingControl(card, input, control); return; }
+				const selection = window.getSelection();
+				const selected = !selection.isCollapsed && view.contains(selection.anchorNode) && view.contains(selection.focusNode);
+				const bounds = view.getBoundingClientRect();
+				const hit = e.clientY >= bounds.bottom ? view.__source.length : e.clientY < bounds.top ? 0 :
+					readingHit(view, Math.max(bounds.left + 1, Math.min(bounds.right - 1, e.clientX)), e.clientY);
+				const a = press.anchor ?? (selected ? readingSourceOffset(view, selection.anchorNode, selection.anchorOffset) : (drag ? press.hit : hit));
+				const b = selected && !e.shiftKey ? readingSourceOffset(view, selection.focusNode, selection.focusOffset) : hit;
+				if (a == null || b == null) return;
+				input.focus({ preventScroll:true });
+				const anchors = buildAnchors(input);
+				const start = rangeAtOffset(input, anchors, a);
+				const end = rangeAtOffset(input, anchors, b);
+				if (start && end) selection.setBaseAndExtent(start.startContainer, start.startOffset, end.startContainer, end.startOffset);
+				render(card);
+			};
+			view.addEventListener("pointerdown", (e) => {
+				if (e.button !== 0 || !e.isPrimary) return;
+				const anchor = e.shiftKey ? domOffsetOf(input, buildAnchors(input), true) : null;
+				view.__dragStart?.events.abort();
+				const events = new AbortController();
+				view.__dragStart = { id:e.pointerId, x:e.clientX, y:e.clientY, anchor, hit:readingHit(view, e.clientX, e.clientY), events };
+				// 拖到卡片外松手也将选区交回官方编辑器，复制与剪切才会得到原文。
+				for (const type of ["pointerup","pointercancel"]) window.addEventListener(type, finishPointer, { capture:true, signal:events.signal });
+			});
+			view.addEventListener("keydown", (e) => {
+				const control = e.target.closest(controls);
+				if (control && (e.key === "Enter" || e.key === " ")) {
+					e.preventDefault(); e.stopPropagation();
+					activateReadingControl(card, input, control);
+				}
+			}, true);
+			return view;
+		}
+
+		// 浏览器按原文的换行位置处理方向键。阅读状态则沿屏幕上实际看到的上一行/下一行移动。
+		function moveReadingCaret(card, input, e) {
+			if (e.defaultPrevented || e.isComposing || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+			const direction = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
+			const view = card.__dshClReading, caret = card.__dshClReadCaret;
+			if (!direction || !view || view.hidden || !caret || caret.hidden || e.target !== input) return;
+			const r = caret.getBoundingClientRect();
+			const bounds = view.getBoundingClientRect();
+			const srcPos = card.__dshClCaret;
+			const scroll = card.querySelector(SCROLL_SEL);
+			const viewport = scroll.getBoundingClientRect();
+			const oldScroll = scroll.scrollTop;
+			const x = card.__dshClArrowX ?? r.left;
+			let y = direction > 0 ? r.bottom + 2 : r.top - 2;
+			// 只走过当前行及紧邻的段落间距，实际命中的正文必须在阅读区里面。
+			for (let n = 0; n < 12 && y >= bounds.top && y <= bounds.bottom; n++, y += direction * 4) {
+				const scrollBy = y < viewport.top ? y - viewport.top - 3 : y > viewport.bottom ? y - viewport.bottom + 3 : 0;
+				if (scrollBy) { scroll.scrollTop += scrollBy; y -= scroll.scrollTop - oldScroll; }
+				const offset = readingHit(view, x, y);
+				if (offset == null || offset === srcPos) continue;
+				e.preventDefault(); e.stopImmediatePropagation();
+				setSelectionByOffset(input, offset, offset);
+				card.__dshClArrowX = x;
+				render(card);
+				return;
+			}
+			scroll.scrollTop = oldScroll;
+		}
+
+		function syncReading(card, input) {
+			const src = card.__dshClSrc;
+			const epoch = card.__dshClReading;
+			if (epoch && epoch.__input !== input) {
+				hideReading(card);
+				epoch.remove();
+				card.__dshClReadCaret?.remove();
+				card.__dshClReading = null;
+			}
+			if (!src || !input.isContentEditable || !input.classList.contains(HOST) || src.includes(CHIP_CHAR)
+				|| card.__dshClComposing || menuOpen(card) || (input.dataset.phase && input.dataset.phase !== "plain")
+				|| !/(?:^[ \t]*(?:#{1,6}\s|>|[-+*]\s|\d+[.)]\s|[~`]{3}|[-*_]{3}|\|)|[*_`~\[])/m.test(src)) { hideReading(card); return; }
+			const view = card.__dshClReading || mountReading(card, input);
+			view.__input = input;
+			if (view.__source !== src) {
+				view.replaceChildren(buildReadingSurface(src));
+				view.__source = src;
+				view.__token = view.__point = view.__fence = null;
+			}
+			const focused = document.activeElement === input;
+			let pos = card.__dshClCaret;
+			if (!focused && view.__token) {
+				view.__token.raw.replaceWith(view.__token.formatted);
+				view.__token = view.__point = null;
+			}
+			if (!focused && view.__fence) {
+				setActiveReadingFence(view, null);
+				view.__point = null;
+			}
+			let collapsed = window.getSelection()?.isCollapsed;
+			const pending = card.__dshClReadingDelete;
+			if (focused && pending?.input === input) {
+				// 删除空列表/引用标记时，插件先替宿主选中字符。这个临时选区和
+				// 宿主提交正文后尚未落位的光标都只影响绘制，原生选区仍由宿主管理。
+				if (src === pending.after) {
+					if (collapsed && pos === pending.start) card.__dshClReadingDelete = null;
+					pos = pending.start;
+					collapsed = true;
+				} else if (src === pending.before) {
+					if (pos == null || (!collapsed && pos === pending.start && domOffsetOf(input, buildAnchors(input), false) === pending.end)) {
+						pos = pending.caret;
+						collapsed = true;
+					}
+				} else card.__dshClReadingDelete = null;
+			}
+			const point = focused && collapsed && pos != null ? editableReadingPoint(view, src, pos) : null;
+			// 选区与输入法仍交回官方编辑器；阅读层只在能找到精准落点时画光标。
+			if (focused && (!point || readingSourceOffset(view, point.node, point.offset) !== pos)) { hideReading(card); return; }
+			if (view.hidden) {
+				view.style.setProperty("--cl-reading-padding", getComputedStyle(input).padding);
+				view.hidden = false;
+				view.parentElement.classList.add("dsh-cl-reading-on");
+			}
+			const caret = card.__dshClReadCaret;
+			caret.hidden = !point;
+			if (!point) return;
+			let rect = readingCaretRect(point);
+			if (!rect?.height) { hideReading(card); return; }
+			const moved = caret.__lastPos !== pos || caret.__lastSrc !== src;
+			const pointElement = point.node.nodeType === Node.ELEMENT_NODE ? point.node : point.node.parentElement;
+			const horizontal = pointElement?.closest("pre, .dsh-cl-reading-table");
+			if (horizontal) {
+				const left = horizontal.getBoundingClientRect().left + horizontal.clientLeft;
+				const right = left + horizontal.clientWidth;
+				if (moved || caret.__lastHorizontalWidth !== horizontal.clientWidth) {
+					if (rect.left < left + 2) horizontal.scrollLeft += rect.left - left - 2;
+					else if (rect.left > right - 2) horizontal.scrollLeft += rect.left - right + 2;
+					rect = readingCaretRect(point);
+				}
+				caret.__lastHorizontalWidth = horizontal.clientWidth;
+				// 手动滚动以查看别处时，光标跟随滚动视口裁剪。
+				if (rect.left < left || rect.left >= right) { caret.hidden = true; return; }
+			} else {
+				caret.__lastHorizontalWidth = null;
+			}
+			const parent = caret.offsetParent.getBoundingClientRect();
+			caret.style.left = rect.left - parent.left + "px";
+			caret.style.top = rect.top - parent.top + "px";
+			caret.style.height = rect.height + "px";
+			if (moved) {
+				const scroll = card.querySelector(SCROLL_SEL);
+				const bounds = scroll?.getBoundingClientRect();
+				if (bounds && (rect.top < bounds.top || rect.bottom > bounds.bottom)) scroll.scrollTop += rect.top < bounds.top ? rect.top - bounds.top : rect.bottom - bounds.bottom;
+				caret.__lastPos = pos;
+				caret.__lastSrc = src;
+			}
 		}
 
 		function render(card) {
@@ -1747,6 +2880,7 @@ window.__ModuleLoader__.load({
 			// （不透明化、无 overlay、无焦点行渲染——「看全部标记/检查结构」用）。
 			// 首轮进入做一次清理，之后每轮直接早退；关闭时清标志，签名已空 → 全量恢复。
 			if (sourceModeEnabled()) {
+				hideReading(card);
 				if (!card.__dshClSrcMode) {
 					card.__dshClSrcMode = true;
 					stripToOfficial(card, input0, ov0);
@@ -1755,8 +2889,16 @@ window.__ModuleLoader__.load({
 			}
 			if (card.__dshClSrcMode) card.__dshClSrcMode = false;
 			try {
+				const readingLayout = input0.parentElement?.classList.contains("dsh-cl-reading-on");
 				renderInner(card, input0, ov0);
+				syncReading(card, input0);
+				// 阅读层退出后，原生编辑器回到普通文档流。先按实际位置重画，
+				// 避免露出按隐藏态输入框位置计算的坐标。
+				if (readingLayout && !input0.parentElement?.classList.contains("dsh-cl-reading-on")) {
+					renderInner(card, input0, ov0);
+				}
 			} catch (renderErr) {
+				hideReading(card);
 				stripToOfficial(card, input0, ov0);
 				card.__dshClDegraded = true;
 				console.error("[dsh-composer-live] render failed; degraded to native display until page reload:", renderErr);
@@ -1768,6 +2910,7 @@ window.__ModuleLoader__.load({
 			const editable = input.getAttribute("contenteditable") === "true";
 			input.classList.toggle(HOST, editable);
 			if (!editable) {
+				clearCodeFonts(input);
 				ov.innerHTML = "";
 				card.__dshClRenderSig = "";
 				card.__dshClRowCache = null;
@@ -1824,52 +2967,39 @@ window.__ModuleLoader__.load({
 				}
 			}
 
-			// ===== 编辑器 class 定型（v0.4.1 提前到签名/度量之前）=====
-			// MONO_ALL（整框等宽）切换必须发生在 syncMetrics 读编辑器字体**之前**：
-			// 否则「删围栏→闭合块翻转」那一轮，度量在 toggle 前读到等宽旧值、签名
-			// 又不含 hasCode → 此后签名恒命中、ov 字体永远停在等宽——编辑器普通字体
-			// vs 渲染层等宽 advance 不匹配，长英文行累积错位（Z17 实测 dx=289px，
-			// 中文行走中文回退不偏所以只在长行暴露）。toggle 幂等，签名命中路径零损耗。
-			// KEEP（chip 段恢复官方显示）同段处理（只改颜色不影响布局）。
-			const hasCode = states.some((st) => st.inCode);
+			// 原生节点字体须在测量之前确定。
+			const codeFontSig = markCodeFonts(input, anchors, states, lines);
 			{
 				const ps0 = input.querySelectorAll(":scope > p");
 				const hasChip0 = lines.some(paraHasChip);
 				for (const p of ps0) p.classList.toggle(KEEP, hasChip0);
-				input.classList.toggle(MONO_ALL, hasCode);
 			}
 
 			// ===== 渲染签名短路（v0.2.17 性能优化的核心） =====
 			// 视觉输出只依赖：内容(src) + 光标行(围栏高亮) + 几何（相对 overlay——渲染
 			// 输出本身用相对坐标，滚动时字符与 overlay 视口坐标同步变化、差值不变，用
-			// 相对量保证滚动零重渲染）+ 字体栈 + 主题色 + 等宽整框位。全部相同 → 逐字符
+			// 相对量保证滚动零重渲染）+ 字体栈 + 主题色 + 节点用字体的范围。全部相同 → 逐字符
 			// 测量与 innerHTML 重建整体跳过（只更新随精确光标变的工具栏高亮）。idle 轮询 /
 			// selectionchange / 页面 DOM 噪音路径的无效全量渲染由此消除（优化前 200 行
 			// 文档空闲实测 16 次/秒全量 × ~60ms = 98% 主线程占用、打字 6fps）。
 			const irx = input.getBoundingClientRect();
 			const orx = ov.getBoundingClientRect();
+			const geometry = [(irx.left - orx.left).toFixed(3), (irx.top - orx.top).toFixed(3),
+				irx.width.toFixed(3), themeMetrics.padding, input.parentElement?.classList.contains("dsh-cl-reading-on")].join("|");
 			// editSig：选区行集合的指纹（焦点行切换/拖选跨行/焦点进出都要重渲染——
 			// cursorLine 只覆盖「光标所在行变化」，选区另一端变化与焦点态变化由它捕捉）
 			const editSig = editSet ? "e" + Array.from(editSet).join(",") : "r";
-			const renderSig = [src, cursorLine, editSig, Math.round(irx.left - orx.left), Math.round(irx.top - orx.top), Math.round(irx.width), card.__dshClFontSig || "", color0, themeMetrics.padding, hasCode ? "M" : ""].join("\u0000");
+			const renderSig = [src, cursorLine, editSig, geometry, card.__dshClFontSig || "", color0, codeFontSig].join("\u0000");
 			if (card.__dshClRenderSig === renderSig) {
 				updateToolbarMarks(card, src, caret);
 				card.__dshClCaret = caret;
 				return;
 			}
 			card.__dshClRenderSig = renderSig;
-			syncMetrics(input, ov); // v0.4.0 重段：度量全量复制到 ov（此时 MONO_ALL 已定型，读到的是本轮真实字体）
+			syncMetrics(input, ov);
 			if (!card.__dshClRowCache) card.__dshClRowCache = { gen: "", prevLines: [], entries: [], rowEls: [] };
-			// 行缓存的布局代：字体/容器几何/主题/等宽整框任一变化 → 行缓存整体作废。
-			// hasCode（MONO_ALL 整框等宽）必须进代：等宽切换改全部行字体但 fontSig
-			// （哨兵合成栈）不感知——漏了会让 firstDiff 短路用旧测量画错坐标。
-			const layoutGen = [card.__dshClFontSig || "", Math.round(irx.width), Math.round(irx.left - orx.left), color0, hasCode ? "M" : ""].join("|");
-
-			// 编辑器 class（KEEP/MONO_ALL）已于签名段之前定型（v0.4.1：等宽切换必须
-			// 先于 syncMetrics 读字体，否则切换轮读到旧字体且此后签名恒命中永不修正）。
-			// 整框等宽的语义与行级不可行的原因见 v0.1.x 注释（历史保留在 git 历史）。
-
-			// 度量与主题段已于签名短路点之前执行（color 是签名组成部分）
+			// 字体、几何或主题改变后，行缓存必须重新测量。
+			const layoutGen = [geometry, ov.__dshClSig, card.__dshClFontSig || "", color0, codeFontSig].join("|");
 
 			// 字符锚定渲染：逐字符测量编辑器 rect，渲染字符绝对定位画在同一坐标。
 			// 三类兜底（都回退官方显示——移除透明化，保证任何情况都有文字可读；
@@ -1880,13 +3010,7 @@ window.__ModuleLoader__.load({
 			// ③ 批量插入中间态：粘贴等大段内容进入的窗口期（官方插入是异步的，渲染
 			//    尚未跟上），「编辑器已有字但渲染段为 0」——此前用户看到的「粘贴后
 			//    一片空白」正是这个约 1 秒的空窗（诊断实测：粘贴 1 秒后渲染正常）。
-			const fallbackToOfficial = () => {
-				input.classList.remove(HOST);
-				input.classList.remove(MONO_ALL);
-				input.querySelectorAll("." + KEEP).forEach((el) => el.classList.remove(KEEP));
-				ov.innerHTML = "";
-				card.__dshClRenderSig = ""; // 兜底态不入签名（下一轮重判）
-			};
+			const fallbackToOfficial = () => stripToOfficial(card, input, ov);
 			const hasContent = input.textContent.replace(/￼/g, "").trim() !== "";
 			if (hasContent && src.replace(/￼/g, "").trim() === "") {
 				fallbackToOfficial();
@@ -1921,121 +3045,135 @@ window.__ModuleLoader__.load({
 		//#endregion
 
 		//#region dsh-composer-live: 插入通道
-		/**
-		 * 文本插入（单行/多行统一）：**合成 beforeinput 事件** → Lexical 原生编辑
-		 * 管线（保撤销栈）。一律 setTimeout(0) 延后执行。
-		 *
-		 * 四个实测坑（Chromium + Lexical 0.49）：
-		 * ① **keydown 处理器内执行编辑类 execCommand 静默失败**（返回 true 零效果）
-		 *   ——必须延后到事件处理完（setTimeout 0 实测生效）。
-		 * ② execCommand("insertText") 对含 \n 的文本静默失败。
-		 * ③ 「合成 paste 事件」复用官方 PASTE_COMMAND 也不行：官方 handler 走
-		 *   SessionInputShell.paste → selection.insertText(clean)，Lexical 的
-		 *   insertText 把 \n 当普通字符插进同一文本节点。
-		 * ④ 唯一全通的通道 = 合成 beforeinput：inputType=insertText（带 data）插
-		 *   文本、inputType=insertParagraph 插换行（Lexical LineBreakNode，即官方
-		 *   Shift+Enter 的产物）。两者 Lexical 都异步 commit——效果要下一帧才可见。
-		 */
+		/** 在当前选区插入单行文本，或在折叠光标处补多个 Lexical 换行。 */
 		function insertInline(input, text) {
-			setTimeout(() => {
-				try {
-					const s = String(text);
-					if (s.indexOf("\n") === -1) {
-						// 单行：execCommand（keydown 处理器外实测有效；合成 beforeinput
-						// 的 insertText 在 keydown 后的 setTimeout 里偶发不生效——Tab 缩进实测）
-						document.execCommand("insertText", false, s);
+			if (!text.includes("\n")) {
+				document.execCommand("insertText", false, text);
+				return;
+			}
+			const lines = text.split("\n");
+			for (let i = 0; i < lines.length; i++) {
+				if (i > 0) dispatchBeforeInput(input, "insertParagraph");
+				if (lines[i]) dispatchBeforeInput(input, "insertText", lines[i]);
+			}
+		}
+
+		function dispatchBeforeInput(input, inputType, data) {
+			input.dispatchEvent(new InputEvent("beforeinput", { inputType, data, bubbles: true, cancelable: true }));
+		}
+
+		function replayTextPaste(input, text) {
+			const dt = new DataTransfer();
+			dt.setData("text/plain", text);
+			const replay = new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: dt });
+			replay.__dshClSynthetic = true;
+			return !input.dispatchEvent(replay);
+		}
+
+		function draftSelection(input) {
+			const anchors = buildAnchors(input);
+			const anchor = domOffsetOf(input, anchors, true);
+			const focus = domOffsetOf(input, anchors, false);
+			if (anchor == null || focus == null) return null;
+			return { text: anchorsText(anchors), start: Math.min(anchor, focus), end: Math.max(anchor, focus) };
+		}
+
+		function sameDraftSelection(before, current) {
+			return !!current && before.text === current.text && before.start === current.start && before.end === current.end;
+		}
+
+		function invalidateInputEdit(card) {
+			card.__dshClEditRevision = (card.__dshClEditRevision || 0) + 1;
+			card.__dshClReadingDelete = null;
+		}
+
+		/** 延后等宿主提交时，用户的新操作优先。替换草稿和恢复选区各自检查。 */
+		function queueInputEdit(card, input, edit, snapshot = draftSelection(input)) {
+			if (!snapshot || snapshot.text.slice(edit.start, edit.end).includes(CHIP_CHAR)) return;
+			invalidateInputEdit(card);
+			const revision = card.__dshClEditRevision;
+			const stillEditing = () => card.__dshClEditRevision === revision && !card.__dshClComposing
+				&& input.isConnected && card.contains(input) && document.activeElement === input
+				&& input.getAttribute("contenteditable") === "true"
+				&& (!input.getAttribute("data-phase") || input.getAttribute("data-phase") === "plain");
+			const apply = () => {
+				if (!stillEditing() || !sameDraftSelection(snapshot, draftSelection(input))) {
+					if (edit.cancelMessage && input.isConnected && card.contains(input)) toast(card, edit.cancelMessage);
+					return;
+				}
+				const movedSelection = edit.start !== snapshot.start || edit.end !== snapshot.end;
+				if (movedSelection && snapshot.start === snapshot.end && !edit.insert && edit.start < edit.end) {
+					const pending = { input, before: snapshot.text, after: snapshot.text.slice(0, edit.start) + snapshot.text.slice(edit.end),
+						start: edit.start, end: edit.end, caret: snapshot.start };
+					card.__dshClReadingDelete = pending;
+					let frames = 3;
+					const settle = () => {
+						if (card.__dshClReadingDelete !== pending) return;
+						if (--frames > 0) { requestAnimationFrame(settle); return; }
+						card.__dshClReadingDelete = null;
+						if (stillEditing()) render(card);
+					};
+					requestAnimationFrame(settle);
+				}
+				if (movedSelection) setSelectionByOffset(input, edit.start, edit.end);
+				const write = () => {
+					if (!stillEditing() || (movedSelection && !sameDraftSelection(
+						{ text: snapshot.text, start: edit.start, end: edit.end }, draftSelection(input)))) return;
+					card.__dshClWritingEdit = true;
+					try {
+						if (edit.paste) {
+							if (!replayTextPaste(input, edit.insert)) return;
+						}
+						else if (edit.insert) insertInline(input, edit.insert);
+						else dispatchBeforeInput(input, "deleteContentBackward");
+					} catch (err) {
+						console.warn("[dsh-composer-live] draft edit failed:", err);
 						return;
+					} finally {
+						card.__dshClWritingEdit = false;
 					}
-					const lines = s.split("\n");
-					for (let i = 0; i < lines.length; i++) {
-						if (i > 0) {
-							input.dispatchEvent(new InputEvent("beforeinput", {
-								inputType: "insertParagraph", bubbles: true, cancelable: true
-							}));
+					if (edit.message) toast(card, edit.message);
+					const insertedEnd = edit.start + edit.insert.length;
+					const selectionEnd = edit.selectionEnd ?? edit.cursor;
+					if (edit.cursor == null || (edit.cursor === insertedEnd && selectionEnd === insertedEnd)) return;
+					const expected = snapshot.text.slice(0, edit.start) + edit.insert + snapshot.text.slice(edit.end);
+					setTimeout(() => {
+						if (!stillEditing()) return;
+						const after = draftSelection(input);
+						if (sameDraftSelection({ text: expected, start: insertedEnd, end: insertedEnd }, after)) {
+							setSelectionByOffset(input, edit.cursor, selectionEnd);
 						}
-						if (lines[i]) {
-							input.dispatchEvent(new InputEvent("beforeinput", {
-								inputType: "insertText", data: lines[i], bubbles: true, cancelable: true
-							}));
-						}
-					}
-				} catch (err) { /* 编辑区失焦等场景静默放弃 */ }
-			}, 0);
-			return true;
+					}, edit.caretDelay ?? 0);
+				};
+				// 手动移动到另一段原文时，让 Lexical 先同步 DOM 范围，再写入。
+				if (movedSelection) setTimeout(write, 0);
+				else write();
+			};
+			if (edit.immediate) apply();
+			else setTimeout(apply, edit.delay ?? 0);
 		}
 
 		/** 工具栏格式动作执行（value/选区基于「投影文本」）。 */
 		function applyWrapAction(card, input, kind) {
-			const anchors = buildAnchors(input);
-			const src = anchorsText(anchors);
-			const anchor = domOffsetOf(input, anchors, true);
-			if (anchor == null) return;
-			const focus = domOffsetOf(input, anchors, false);
-			const start = focus == null ? anchor : Math.min(anchor, focus);
-			const end = focus == null ? anchor : Math.max(anchor, focus);
-			const act = decideWrapAction(src, start, end, kind);
+			if (card.__dshClComposing) return;
+			const snapshot = draftSelection(input);
+			if (!snapshot) return;
+			const { text, start, end } = snapshot;
+			const act = decideWrapAction(text, start, end, kind);
 			if (!act) return;
 			input.focus();
-			if (act.at != null) {
-				// list：光标行行首插入（单行）
-				setSelectionByOffset(input, act.at, act.at);
-				insertInline(input, act.insert);
-			} else if (act.insert.indexOf("\n") === -1) {
-				// 行内格式（bold/italic/code/link）：替换选区（单行）。
-				// 光标恢复必须排在插入完成【之后】（setTimeout 链）——原 rAF 实现在
-				// 「帧先于定时器」的相位下先执行，把选区改写成 [start, start+insert.length)，
-				// 随后 execCommand 就地替换 → 选区后恰好标记字符数的正文被吞（用户报
-				// 「选中加粗后后面的字消失」的根因，2026-10-24；E2E stressWrap 的
-				// 「execCommand 时刻选区」断言第 1 轮即抓，diag-ctrlb-rate 100% 复现）。
-				// 恢复形态=collapsed 落段尾（cursorEnd）：旧版恢复成「选中整段」，用户
-				// 加粗后继续打字会整个替换掉刚加粗的内容（误删风险，W6 场景实测）。
-				setSelectionByOffset(input, start, end);
-				setTimeout(() => {
-					try {
-						document.execCommand("insertText", false, act.insert);
-					} catch (err) { /* 编辑区失焦等场景静默放弃 */ }
-					const cs = act.cursorEnd == null ? act.cursorStart : act.cursorEnd;
-					setTimeout(() => setSelectionByOffset(input, cs, cs), 0);
-				}, 0);
-			} else if (start === end) {
-				// 光标态多行（block 光标态插空代码块框架）：collapsed 处 insertInline
-				//（beforeinput 序列在 collapsed 光标处可靠——问题只出在有选区时）
-				setSelectionByOffset(input, start, start);
-				insertInline(input, act.insert);
-				const cs2 = act.cursorEnd == null ? act.cursorStart : act.cursorEnd;
-				setTimeout(() => setSelectionByOffset(input, cs2, cs2), 120);
-			} else {
-				// 跨行选区（insert 含 \n）：「两端补标记」——先在 end 处插尾标记（不影响
-				// start 侧偏移），再在 start 处插头标记，最后恢复选区为插入后的整段。
-				// 每步都是 collapsed 光标处的单点插入（execCommand / beforeinput 序列在
-				// collapsed 处均可靠），全程零删除——「删+插」三步链实测在行中跨行选区
-				// 上删除范围漂移、beforeinput 序列部分丢弃（diag-ctrlb 跨行矩阵），直接对
-				// 选区跑序列则与 Lexical 内部 selection 不同步（Tab 块缩进同款坑）。
-				let head, tail;
-				if (kind === "block") {
-					const after = src.slice(end);
-					head = "```\n";
-					tail = "\n```" + (after && !after.startsWith("\n") ? "\n" : "");
-				} else {
-					const pairsX = { bold: ["**", "**"], italic: ["*", "*"], code: ["`", "`"], link: ["[", "](url)"] };
-					const px = pairsX[kind] || ["**", "**"];
-					head = px[0]; tail = px[1];
-				}
-				const cursorEnd2 = act.cursorEnd == null ? act.cursorStart : act.cursorEnd;
-				setTimeout(() => {
-					setSelectionByOffset(input, end, end);
-					setTimeout(() => {
-						insertInline(input, tail);
-						setTimeout(() => {
-							setSelectionByOffset(input, start, start);
-							setTimeout(() => {
-								insertInline(input, head);
-								setTimeout(() => setSelectionByOffset(input, cursorEnd2, cursorEnd2), 120);
-							}, head.indexOf("\n") === -1 ? 30 : 120);
-						}, 0);
-					}, 0);
-				}, 0);
-			}
+			const multiline = act.insert.includes("\n");
+			// 已选中的原文就地替换，紧接着的点击只能取消后续光标恢复。
+			const replaceSelection = act.at == null && start !== end;
+			queueInputEdit(card, input, {
+				start: act.at ?? start,
+				end: act.at ?? end,
+				insert: act.insert,
+				paste: replaceSelection,
+				immediate: replaceSelection,
+				cursor: act.cursorEnd ?? act.cursorStart,
+				caretDelay: multiline ? 120 : 0,
+			}, snapshot);
 		}
 		//#endregion
 
@@ -2058,11 +3196,13 @@ window.__ModuleLoader__.load({
 	 * 组件弹层不碰；600px 上限防不可控场景的无限叠加。
 	 */
 	function fixTriggerMenuPos(card) {
+		const menus = document.querySelectorAll("[data-trigger-menu]");
+		if (!menus.length) return;
 		const input = card.querySelector(INPUT_SEL);
 		if (!input) return;
 		const inputTop = input.getBoundingClientRect().top;
 		const cardRect = card.getBoundingClientRect();
-		for (const menu of document.querySelectorAll("[data-trigger-menu]")) {
+		for (const menu of menus) {
 			if (!menu.isConnected) continue;
 			const mr = menu.getBoundingClientRect();
 			if (mr.width === 0 || mr.height === 0) continue;
@@ -2101,7 +3241,7 @@ window.__ModuleLoader__.load({
 		}
 
 		function updateFloat(card, floatBar) {
-			if (!floatBarEnabled()) { floatBar.classList.remove("dsh-cl-float-on"); return; }
+			if (card.__dshClComposing || !floatBarEnabled()) { floatBar.classList.remove("dsh-cl-float-on"); return; }
 			const input = card.querySelector(INPUT_SEL);
 			if (!input || input.getAttribute("contenteditable") !== "true") { floatBar.classList.remove("dsh-cl-float-on"); return; }
 			if (menuOpen(card)) { floatBar.classList.remove("dsh-cl-float-on"); return; }
@@ -2141,7 +3281,23 @@ window.__ModuleLoader__.load({
 		//#endregion
 
 		//#region dsh-composer-live: DOM wiring
-		function setupCard(card) {
+		function bindToolbarButton(button, action) {
+			let pressedWhileComposing = false;
+			button.addEventListener("pointerdown", () => {
+				pressedWhileComposing = !!findCard()?.__dshClComposing;
+			});
+			button.addEventListener("mousedown", (event) => {
+				pressedWhileComposing ||= !!findCard()?.__dshClComposing;
+				event.preventDefault();
+			});
+			button.addEventListener("click", (event) => {
+				const ignore = findCard()?.__dshClComposing || (event.detail !== 0 && pressedWhileComposing);
+				pressedWhileComposing = false;
+				if (!ignore) action();
+			});
+		}
+
+		function setupCard(card, scheduleRender) {
 			if (!card) return;
 			const input = card.querySelector(INPUT_SEL);
 			if (!input) return;
@@ -2191,8 +3347,7 @@ window.__ModuleLoader__.load({
 					b.title = label;
 					b.setAttribute("aria-label", label);
 					b.innerHTML = iconSvg(icon);
-					b.addEventListener("mousedown", (ev) => ev.preventDefault());
-					b.addEventListener("click", () => {
+					bindToolbarButton(b, () => {
 						const c = findCard();
 						const i = c && c.querySelector(INPUT_SEL);
 						if (!i) return;
@@ -2226,8 +3381,7 @@ window.__ModuleLoader__.load({
 					floatBtn.classList.toggle("dsh-cl-active", on0);
 					floatBtn.setAttribute("aria-pressed", on0 ? "true" : "false");
 				}
-				floatBtn.addEventListener("mousedown", (ev) => ev.preventDefault());
-				floatBtn.addEventListener("click", () => {
+				bindToolbarButton(floatBtn, () => {
 					const on = !floatBarEnabled();
 					setPrefs({ floatBar: on }); // v0.5.0 合并写（整对象覆盖会清掉 sourceMode 等其它键）
 					floatBtn.classList.toggle("dsh-cl-active", on);
@@ -2254,8 +3408,7 @@ window.__ModuleLoader__.load({
 					srcBtn.classList.toggle("dsh-cl-active", on1);
 					srcBtn.setAttribute("aria-pressed", on1 ? "true" : "false");
 				}
-				srcBtn.addEventListener("mousedown", (ev) => ev.preventDefault());
-				srcBtn.addEventListener("click", () => {
+				bindToolbarButton(srcBtn, () => {
 					const on = !sourceModeEnabled();
 					setPrefs({ sourceMode: on });
 					srcBtn.classList.toggle("dsh-cl-active", on);
@@ -2279,8 +3432,7 @@ window.__ModuleLoader__.load({
 				expandBtn.title = "展开 / 收起（70vh 写作区）";
 				expandBtn.setAttribute("aria-label", "展开或收起写作区");
 				expandBtn.innerHTML = iconSvg("expand");
-				expandBtn.addEventListener("mousedown", (ev) => ev.preventDefault());
-				expandBtn.addEventListener("click", () => {
+				bindToolbarButton(expandBtn, () => {
 					// 现查 card：工具栏跨 card 重建存活（复用），闭包里的 card 可能已换实例
 					const c = findCard();
 					const s = c && c.querySelector(SCROLL_SEL);
@@ -2306,8 +3458,7 @@ window.__ModuleLoader__.load({
 					b.title = label;
 					b.setAttribute("aria-label", label);
 					b.innerHTML = iconSvg(icon);
-					b.addEventListener("mousedown", (ev) => ev.preventDefault());
-					b.addEventListener("click", () => {
+					bindToolbarButton(b, () => {
 						const c = findCard();
 						const i = c && c.querySelector(INPUT_SEL);
 						if (!i) return;
@@ -2333,104 +3484,71 @@ window.__ModuleLoader__.load({
 					disposables.push(() => card.removeEventListener(type, fn, opts));
 				};
 
-				let rafId = 0;
-				const lite = () => {
-					const c = findCard();
-					if (!c) return;
-					render(c);
-				};
-				const liteRaf = () => {
-					if (rafId) return;
-					rafId = requestAnimationFrame(() => { rafId = 0; lite(); });
-				};
+				const liteRaf = () => scheduleRender(false);
 
+				const plainPaste = plainPasteGestureTracker();
+				card.__dshClPlainPaste = plainPaste;
+				on("keydown", (e) => {
+					if (e.key !== "ArrowDown" && e.key !== "ArrowUp") card.__dshClArrowX = null;
+					else if (!card.__dshClComposing && !menuOpen(card)) moveReadingCaret(card, card.querySelector(INPUT_SEL), e);
+				}, true);
+				on("pointerdown", () => { card.__dshClArrowX = null; }, true);
 				on("input", liteRaf, true);
-				on("compositionstart", () => { card.__dshClComposing = true; }, true);
-				on("compositionend", () => { card.__dshClComposing = false; }, true);
+				on("beforeinput", (e) => {
+					if (e.isTrusted && !card.__dshClWritingEdit) invalidateInputEdit(card);
+				}, true);
+				on("focusout", () => {
+					invalidateInputEdit(card);
+					plainPaste.reset();
+				}, true);
+				on("compositionstart", () => {
+					hideReading(card);
+					card.__dshClComposing = true;
+					invalidateInputEdit(card);
+					plainPaste.reset();
+					floatBar.classList.remove("dsh-cl-float-on");
+					liteRaf();
+				}, true);
+				on("compositionend", () => { card.__dshClComposing = false; liteRaf(); }, true);
 				on("scroll", liteRaf, { capture: true, passive: true });
 
-				// 粘贴：大段代码自动包围栏（其余放行官方管线——含官方原生粘贴图片）
 				on("paste", (e) => {
-					if (e.__dshClSynthetic) return; // 自己派发的合成 paste 放行
-					if (card.__dshClComposing) return;
+					if (e.__dshClSynthetic) return;
+					invalidateInputEdit(card);
 					const input2 = card.querySelector(INPUT_SEL);
-					if (!input2 || input2.getAttribute("contenteditable") !== "true") return;
+					const plain = plainPaste.consume(input2);
+					if (plain || card.__dshClComposing || !input2?.contains(e.target)
+						|| input2.getAttribute("contenteditable") !== "true" || !e.clipboardData) return;
 					const phase = input2.getAttribute("data-phase");
 					if (phase && phase !== "plain") return;
 					if (menuOpen(card)) return;
-					if (!e.clipboardData) return;
-					// v0.5.0 富文本粘贴转 Markdown（决策树优先于引用续前缀/包代码块——转换后
-					// 的文本以纯文本形态重放，重放的剪贴板只带 text/plain，不会二次命中转换）。
-					// clipboardData 必须在本 handler 同步阶段读全（处理器返回后失效）。
-					const rich = decideRichPaste(
-						{
-							hasFiles: clipboardHasFiles(e.clipboardData),
-							html: e.clipboardData.getData("text/html") || "",
-							plain: e.clipboardData.getData("text/plain") || "",
-						},
-						Date.now() - plainPasteArmedAt <= PLAIN_PASTE_WINDOW_MS
-					);
-					if (rich.action === "convert") {
-						e.preventDefault();
-						e.stopPropagation();
-						// 与引用续前缀同款「改写剪贴板 + 120ms 延后重放」通道（单次进撤销栈、
-						// 官方管线原生插入；延迟避开 Lexical 的 paste 后处理竞态窗口）。
-						setTimeout(() => {
-							const dt = new DataTransfer();
-							dt.setData("text/plain", rich.markdown);
-							const replay = new ClipboardEvent("paste", { bubbles: true, cancelable: true });
-							Object.defineProperty(replay, "clipboardData", { value: dt });
-							replay.__dshClSynthetic = true;
-							input2.dispatchEvent(replay);
-						}, 120);
-						toast(card, "已将富文本粘贴转换为 Markdown（Ctrl+Z 撤销）");
-						liteRaf();
-						return;
-					}
-					const text = e.clipboardData.getData("text/plain") || "";
-					if (!text) return; // 图片/文件粘贴归官方 intakeFiles
-					const anchors = buildAnchors(input2);
-					const src = anchorsText(anchors);
-					const caret = domOffsetOf(input2, anchors, true);
-					if (caret == null) return;
-					// v0.2.18 引用续前缀先于包代码块判定（引用语境优先——见 decideQuotePaste 注释）
-					// v0.2.18 引用续前缀先于包代码块判定（引用语境优先——见 decideQuotePaste 注释）。
-					// 插入通道用「改写剪贴板 + 重放合成 paste」而非 insertInline：paste 上下文里
-					// 逐行 beforeinput 序列会撞 Lexical 的 selection 竞态丢首段（E2E V1 实测），
-					// 重放走官方管线原生插入（单次进撤销栈、字面 \n 形态渲染层本就支持）。
-					const quote = decideQuotePaste(src, caret, text);
-					if (quote) {
-						e.preventDefault();
-						e.stopPropagation();
-						// 重放延后 120ms：paste 事件处理期间 Lexical 的 selection/undo 后处理
-						// 窗口内立即重放会丢首段（0.1.5 的 paste 管线实测；0.2.x 无此问题——
-						// 两代统一延后，120ms 对用户无感）。
-						setTimeout(() => {
-							const dt = new DataTransfer();
-							dt.setData("text/plain", quote.insert);
-							const replay = new ClipboardEvent("paste", { bubbles: true, cancelable: true });
-							Object.defineProperty(replay, "clipboardData", { value: dt });
-							replay.__dshClSynthetic = true; // handler 首行已判：自己派发的合成 paste 放行
-							input2.dispatchEvent(replay);
-						}, 120);
-						toast(card, "已将 " + quote.lines + " 行内容并入引用块（Ctrl+Z 撤销）");
-						liteRaf();
-						return;
-					}
-					const wrap = decidePasteWrap(src, caret, text);
-					if (!wrap) return;
+					if (clipboardHasFiles(e.clipboardData)) return;
+					const snapshot = draftSelection(input2);
+					if (!snapshot || snapshot.text.slice(snapshot.start, snapshot.end).includes(CHIP_CHAR)) return;
+					// 事件返回后浏览器会收回剪贴板数据，必须在这里读出。
+					const paste = decideClipboardPaste({
+						html: e.clipboardData.getData("text/html"),
+						plain: e.clipboardData.getData("text/plain"),
+					}, plain, snapshot.text, snapshot.start);
+					if (paste.action === "native") return;
 					e.preventDefault();
 					e.stopPropagation();
-					insertInline(input2, wrap.insert);
-					toast(card, "已将 " + wrap.lines + " 行文本包成代码块（Ctrl+Z 撤销）");
-					liteRaf();
+					let message = "已将富文本粘贴转换为 Markdown（Ctrl+Z 撤销）";
+					if (paste.action === "quote") message = "已将 " + paste.lines + " 行内容并入引用块（Ctrl+Z 撤销）";
+					else if (paste.action === "wrap") message = "已将 " + paste.lines + " 行文本包成代码块（Ctrl+Z 撤销）";
+					queueInputEdit(card, input2, {
+						start: snapshot.start, end: snapshot.end, insert: paste.markdown ?? paste.insert, paste: true,
+						delay: 120, message, cancelMessage: "光标或草稿已变化，请在当前位置重新粘贴。",
+					}, snapshot);
 				}, true);
 
 				// 键盘：Enter 围栏补全 / Tab 块内缩进 / Esc 分发
 				on("keydown", (e) => {
-					if (e.isComposing || e.keyCode === 229 || card.__dshClComposing) return;
+					invalidateInputEdit(card);
 					const input2 = e.target && e.target.closest ? e.target.closest(INPUT_SEL) : null;
-					if (!input2 || input2.getAttribute("contenteditable") !== "true") return;
+					if (!input2 || input2.getAttribute("contenteditable") !== "true" || e.isComposing
+						|| e.keyCode === 229 || card.__dshClComposing) { plainPaste.reset(); return; }
+					if (plainPaste.keydown(e, input2)) return;
 					if (e.key === "Escape") { handleEscape(e, card); return; }
 					const phase = input2.getAttribute("data-phase");
 					if (phase && phase !== "plain") return;
@@ -2439,12 +3557,6 @@ window.__ModuleLoader__.load({
 					// 组合的 B/I/E 分支在后面单独判），其余键——普通打字占绝对多数——不需要
 					// buildAnchors+anchorsText+domOffsetOf 的 O(文档) 前置，直接放行官方。
 					if (!e.ctrlKey && !e.metaKey && !e.altKey && KEY_ACTS.indexOf(e.key) === -1) return;
-					// v0.5.0 纯文本粘贴手势：Ctrl/Cmd+Shift+V 只记时间戳不拦截——浏览器原生
-					// 「粘贴为纯文本」照常，1 秒窗口内的 paste 富文本转换判定放行原生
-					//（paste 事件不带修饰键状态，靠此时间窗判定）。
-					if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === "v" || e.key === "V")) {
-						plainPasteArmedAt = Date.now();
-					}
 					const anchors = buildAnchors(input2);
 					const src = anchorsText(anchors);
 					const caret = domOffsetOf(input2, anchors, true);
@@ -2470,22 +3582,12 @@ window.__ModuleLoader__.load({
 							e.preventDefault();
 							e.stopPropagation();
 							if (bact.type === "block-indent") {
-								// 整块替换走「先删后插」三步链：直接在有选区上跑 insertInline 的
-								// beforeinput 序列会与 Lexical 内部 selection 状态不同步（E2E 实测
-								// 首段丢失）——先合成删除选区（list-exit 同款通道），commit 后再
-								// 插入新块，最后恢复选区。
-								setSelectionByOffset(input2, bact.rangeStart, bact.rangeEnd);
-								setTimeout(() => {
-									try {
-										input2.dispatchEvent(new InputEvent("beforeinput", { inputType: "deleteContentBackward", bubbles: true, cancelable: true }));
-									} catch (err) { /* 放弃 */ }
-									setTimeout(() => {
-										insertInline(input2, bact.insert);
-										setTimeout(() => { setSelectionByOffset(input2, bact.selStart, bact.selEnd); }, 120);
-									}, 80);
-								}, 0);
+								queueInputEdit(card, input2, {
+									start: bact.rangeStart, end: bact.rangeEnd, insert: bact.insert, paste: true,
+									cursor: bact.selStart, selectionEnd: bact.selEnd, caretDelay: 120,
+								});
 							} else if (bact.type !== "tab-noop") {
-								insertInline(input2, bact.insert); // 退化：选区替换为两空格（行内 Tab 语义）
+								queueInputEdit(card, input2, { start: Math.min(caret, focus), end: Math.max(caret, focus), insert: bact.insert });
 							}
 							liteRaf();
 							return;
@@ -2498,58 +3600,15 @@ window.__ModuleLoader__.load({
 					if (!act) return;
 					e.preventDefault();
 					e.stopPropagation();
-					if (act.type === "indent") {
-						insertInline(input2, act.insert);
-					} else if (act.type === "indent-at") {
-						// 行首缩进（嵌套列表/引用）：光标移行首 → 插两空格 → 延时光标跟到原位+2
-						setSelectionByOffset(input2, act.at, act.at);
-						insertInline(input2, "  ");
-						setTimeout(() => {
-							setSelectionByOffset(input2, act.cursor, act.cursor);
-						}, 80);
-					} else if (act.type === "outdent") {
-						// Shift+Tab 反缩进：选区删除（与 list-exit 同款合成删除通道）
-						setSelectionByOffset(input2, act.rangeStart, act.rangeEnd);
-						setTimeout(() => {
-							try {
-								input2.dispatchEvent(new InputEvent("beforeinput", { inputType: "deleteContentBackward", bubbles: true, cancelable: true }));
-							} catch (err) { /* 编辑器不可编辑时放弃 */ }
-						}, 0);
-					} else if (act.type === "tab-noop") {
-						// 无缩进可删的 Shift+Tab：仅吞掉按键防焦点跳出（preventDefault 已统一执行）
-					} else if (act.type === "fence") {
-						insertInline(input2, act.insert);
-						// 光标落到块内空行：插入串 "\n\n```..." 的第一个 \n 之后。
-						// Lexical 对 beforeinput 的 commit 是异步的（实测 ~几十 ms），
-						// 光标设置必须等 commit 完成后再做，否则被 Lexical 重置回插入点。
-						setTimeout(() => {
-							setSelectionByOffset(input2, caret + 1, caret + 1);
-						}, 80);
-					} else if (act.type === "table-sep") {
-					// 表格首行补分隔行+空行：插入后光标落末尾空行（Lexical 异步 commit 后设置）
-					insertInline(input2, act.insert);
-					setTimeout(() => {
+					if (act.type === "jumpout") {
 						setSelectionByOffset(input2, act.cursor, act.cursor);
-					}, 80);
-				} else if (act.type === "list") {
-						// 列表续项：插入 "\n标记 "，光标落标记后（Lexical 异步 commit 后设置）
-						insertInline(input2, act.insert);
-						setTimeout(() => {
-							setSelectionByOffset(input2, act.cursor, act.cursor);
-						}, 80);
-					} else if (act.type === "list-exit") {
-						// 空列表项退出：选中「行首到标记尾」后走合成 beforeinput 删除
-						// （execCommand("delete") 需要 user activation——无手势时静默 no-op，
-						// CDP/特殊环境下不可靠；Lexical 对 beforeinput 的处理不校验激活）
-						setSelectionByOffset(input2, act.rangeStart, act.rangeEnd);
-						setTimeout(() => {
-							try {
-								input2.dispatchEvent(new InputEvent("beforeinput", { inputType: "deleteContentBackward", bubbles: true, cancelable: true }));
-							} catch (err) { /* 编辑器不可编辑时放弃 */ }
-						}, 0);
-					} else if (act.type === "jumpout") {
-						// 块内最后行 ↓ 跳出：纯光标移动（无插入），同步设置即可
-						setSelectionByOffset(input2, act.cursor, act.cursor);
+					} else if (act.type !== "tab-noop") {
+						queueInputEdit(card, input2, {
+							start: act.rangeStart ?? act.at ?? caret,
+							end: act.rangeEnd ?? act.at ?? caret,
+							insert: act.insert ?? (act.type === "indent-at" ? "  " : ""),
+							cursor: act.cursor, caretDelay: 80,
+						});
 					}
 					liteRaf();
 				}, true);
@@ -2597,12 +3656,24 @@ window.__ModuleLoader__.load({
 				if (!styleEl) {
 					styleEl = document.createElement("style");
 					styleEl.id = STYLE_ID;
-					styleEl.textContent = styleText();
+					styleEl.textContent = styleText() + readingSurfaceCss() + readingLayoutCss();
 					document.head.appendChild(styleEl);
 				}
 
-				const run = () => { setupCard(findCard()); };
-				run();
+				let frame = 0, needsSetup = false;
+				function scheduleRender(setup) {
+					needsSetup ||= setup;
+					if (frame) return;
+					frame = requestAnimationFrame(() => {
+						frame = 0;
+						const full = needsSetup;
+						needsSetup = false;
+						const card = findCard();
+						if (full) setupCard(card, scheduleRender);
+						else if (card) render(card);
+					});
+				}
+				setupCard(findCard(), scheduleRender);
 
 				// 只读调试钩子（E2E 测试交叉验证用）：暴露投影文本/行数/锚构成/渲染
 				// 段数/透明化状态。纯读取无写入面，不违反零服务依赖原则；cleanup 移除。
@@ -2633,34 +3704,29 @@ window.__ModuleLoader__.load({
 				// 其它组件（skin-center/cost-meter/React 渲染）的 DOM 活动会高频触发
 				// 回调，不过滤的话页面噪音全部转化为本插件的全量渲染（优化前实测空闲
 				// 16 次/秒）。card 外的变化由 500ms 兜底轮询覆盖（card 重建等场景）。
-				let obsRaf = 0;
 				const observer = new MutationObserver((muts) => {
-					if (obsRaf) return;
 					const cardNow = findCard();
-					if (cardNow) {
-						let hit = false;
-						for (let i = 0; i < muts.length; i++) {
-							if (cardNow.contains(muts[i].target)) { hit = true; break; }
-						}
-						if (!hit) return;
+					if (!cardNow) return;
+					let inputChanged = false;
+					for (const { target } of muts) {
+						if (!cardNow.contains(target)) continue;
+						const el = target.nodeType === 1 ? target : target.parentElement;
+						if (el?.closest(".dsh-cl-live,.dsh-cl-reading,.dsh-cl-toast")) continue;
+						if (!el?.closest(INPUT_SEL)) { scheduleRender(true); return; }
+						inputChanged = true;
 					}
-					obsRaf = requestAnimationFrame(() => { obsRaf = 0; run(); });
+					if (inputChanged) scheduleRender(false);
 				});
 				observer.observe(document.body, { childList: true, subtree: true, characterData: true });
 
 				// 窗口尺寸变化：字符锚定渲染的坐标随布局重算（DOM 无变化不触发 MO）
-				let rsRaf = 0;
-				const onResize = () => {
-					if (rsRaf) return;
-					rsRaf = requestAnimationFrame(() => { rsRaf = 0; run(); });
-				};
+				const onResize = () => scheduleRender(true);
 				window.addEventListener("resize", onResize);
 
 				// selectionchange（v0.2.17 加 rAF 合帧）：拖选/光标移动时该事件以指针
 				// 级频率触发，直接同步 render 会造成每帧多次全量渲染（优化前拖选 20 次
 				// 扩选实测 75 次渲染）——合帧 + render 内的签名短路（光标同行移动不重
 				// 渲染，仅更新工具栏高亮）。
-				let selRaf = 0;
 				const onSelChange = () => {
 					const card = findCard();
 					if (!card) return;
@@ -2670,26 +3736,28 @@ window.__ModuleLoader__.load({
 						return;
 					}
 					if (card.__dshClFloat) updateFloat(card, card.__dshClFloat);
-					if (selRaf) return;
-					selRaf = requestAnimationFrame(() => { selRaf = 0; const c = findCard(); if (c) render(c); });
+					scheduleRender(false);
 				};
 				document.addEventListener("selectionchange", onSelChange);
 
 				const onDocDown = (e) => {
 					const card = findCard();
-					if (!card || !card.__dshClFloat) return;
+					if (!card) return;
+					invalidateInputEdit(card);
+					card.__dshClPlainPaste?.reset();
+					if (!card.__dshClFloat) return;
 					if (card.__dshClFloat.contains(e.target)) return;
 					if (e.target.closest && (e.target.closest(CARD_SEL) || e.target.closest(MENU_SEL))) return;
 					card.__dshClFloat.classList.remove("dsh-cl-float-on");
 				};
 				document.addEventListener("pointerdown", onDocDown, true);
 
-				const timer = setInterval(run, 500);
+				const timer = setInterval(() => scheduleRender(true), 500);
 
 				return () => {
 					delete window.__dshClDebug;
 					clearInterval(timer);
-					if (selRaf) cancelAnimationFrame(selRaf);
+					if (frame) cancelAnimationFrame(frame);
 					observer.disconnect();
 					window.removeEventListener("resize", onResize);
 					document.removeEventListener("selectionchange", onSelChange);
@@ -2705,13 +3773,18 @@ window.__ModuleLoader__.load({
 						}
 						if (card.__dshClFloat) { card.__dshClFloat.remove(); card.__dshClFloat = null; }
 						card.removeAttribute(READY_KEY);
+						hideReading(card);
+						card.__dshClReading?.remove();
+						card.__dshClReadCaret?.remove();
+						card.__dshClLinkDialog?.close();
 						// v0.2.14：工具栏在 card 外（父容器内），先引用/父容器找，找不到再全局兜底
 						const tb = card.__dshClToolbar || (card.parentElement && card.parentElement.querySelector("." + TOOLBAR));
 						if (tb) tb.remove();
 						card.__dshClToolbar = null;
 						const input = card.querySelector(INPUT_SEL);
 						if (input) {
-							input.classList.remove(HOST, MONO_ALL);
+							input.classList.remove(HOST);
+							clearCodeFonts(input);
 							input.querySelectorAll("p").forEach((p) => p.classList.remove(KEEP));
 						}
 						const ov = card.querySelector("." + LIVE);
@@ -2757,6 +3830,10 @@ window.__ModuleLoader__.load({
 		// v0.5.0 富文本粘贴转 Markdown（纯函数导出供单测；convert 依赖 DOMParser，
 		// 单测环境经 vm 注入 mock 后可用，mdNode 亦可直接以手写节点树喂入）
 		exports._decideRichPaste = decideRichPaste;
+		exports._decideClipboardPaste = decideClipboardPaste;
+		exports._queueInputEdit = queueInputEdit;
+		exports._invalidateInputEdit = invalidateInputEdit;
+		exports._applyWrapAction = applyWrapAction;
 		exports._convertHtmlToMarkdown = convertHtmlToMarkdown;
 		exports._mdNode = mdNode;
 		exports._plainPasteGestureTracker = plainPasteGestureTracker;
@@ -2765,6 +3842,8 @@ window.__ModuleLoader__.load({
 		exports._lineIndexOfOffset = lineIndexOfOffset;
 		exports._computeEditLines = computeEditLines;
 		exports._toReadingForm = toReadingForm;
+		exports._tokenizeViaDom = tokenizeViaDom;
+		exports._markCodeFonts = markCodeFonts;
 		exports._paraHasChip = paraHasChip;
 		return module.exports;
 	}

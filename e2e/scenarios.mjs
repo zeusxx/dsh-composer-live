@@ -130,6 +130,15 @@ const MD_SUITE = [
 const wrapSel = (s, from, to, mark = "**") => s.slice(0, from) + mark + s.slice(from, to) + mark + s.slice(to);
 
 // ---------- 场景矩阵 ----------
+const scrollDraft = ["```py", "def {}", "```", "type something", "> 引用甲", "> 引用乙", "---",
+	...Array.from({ length: 36 }, (_, n) => "普通正文第 " + (n + 1) + " 行")].join("\n");
+const checkScrolledBlocks = { type: "expectPaintedBlocks", blocks: [
+	{ selector: ".dsh-cl-bg", from: 0, to: 2 },
+	{ selector: ".dsh-cl-lang", from: 0, to: 0, part: "label" },
+	{ selector: ".dsh-cl-qbg", from: 4, to: 5 },
+	{ selector: ".dsh-cl-rule-line", from: 6, to: 6, part: "rule" },
+] };
+
 export const SCENARIOS = [
 	// ===== A 基础形态 =====
 	{ name: "A1-lf-plain-60", group: "A", channel: "bi-text", text: () => plainLines(60, "\n"), focus: "基准" },
@@ -572,6 +581,7 @@ export const SCENARIOS = [
 		name: "S12-para-select-bold", group: "S", focus: "段落级选择加粗（三击选段语义；CDP 三击在 headless 不触发原生段选择，用程序化选段覆盖——三击本体入 L2 手工清单）",
 		channel: "bi-text", refresh: true, text: () => CJK20 + "\n第二行内容",
 		ops: [
+			{ type: "expectSrc", expect: CJK20 + "\n第二行内容" },
 			{ type: "selectRange", from: 0, to: 20 },
 			{ type: "cdpKey", key: "b", ctrl: true },
 			{ type: "expectSrc", expect: "**" + CJK20 + "**\n第二行内容" },
@@ -777,13 +787,12 @@ export const SCENARIOS = [
 		],
 	},
 	{
-		name: "W19-crossline-bold-undo", group: "W", focus: "跨行加粗（两端补标记=2 条撤销）后撤销恢复原文",
+		name: "W19-crossline-bold-undo", group: "W", focus: "跨行加粗后撤销一次恢复原文",
 		channel: "bi-lines", text: () => THREE_LINES,
 		ops: [
 			{ type: "selectRange", from: 4, to: 14 },
 			{ type: "cdpKey", key: "b", ctrl: true },
 			{ type: "expectSrc", expect: wrapSel(THREE_LINES_PROJ, 4, 14) },
-			{ type: "cdpKey", key: "z", ctrl: true },
 			{ type: "cdpKey", key: "z", ctrl: true },
 			{ type: "expectSrc", expect: THREE_LINES_PROJ },
 		],
@@ -1069,13 +1078,12 @@ export const SCENARIOS = [
 		],
 	},
 	{
-		name: "U7-crossline-bold-undo-verify", group: "U", focus: "跨行加粗（两端补标记=2 条撤销）→Z×2 恢复原文",
+		name: "U7-crossline-bold-undo-verify", group: "U", focus: "跨行加粗后撤销一次恢复原文",
 		channel: "bi-text", text: () => THREE_LINES,
 		ops: [
 			{ type: "selectRange", from: 4, to: 14 },
 			{ type: "cdpKey", key: "b", ctrl: true },
 			{ type: "expectSrc", expect: wrapSel(THREE_LINES_PROJ, 4, 14) },
-			{ type: "cdpKey", key: "z", ctrl: true },
 			{ type: "cdpKey", key: "z", ctrl: true },
 			{ type: "expectSrc", expect: THREE_LINES_PROJ },
 		],
@@ -1119,7 +1127,7 @@ export const SCENARIOS = [
 		],
 	},
 	{
-		name: "P5-selectall-multiline-bold", group: "P", focus: "多行全选加粗（跨行两端补标记路径；富文本内 offset 选区/格式化换算与 paste 后编辑时序另案——G1 已覆盖富文本渲染）",
+		name: "P5-selectall-multiline-bold", group: "P", focus: "多行全选加粗（一次替换选区；富文本渲染由 G1 覆盖）",
 		channel: "bi-text", text: () => THREE_LINES,
 		ops: [
 			{ type: "key", key: "a", ctrl: true },
@@ -1265,12 +1273,21 @@ export const SCENARIOS = [
 		],
 	},
 	{
-		name: "Y2-row-shrink-stress", group: "Y", focus: "Enter/Backspace 交替（行容器收缩+DOM 序）",
+		name: "Y2-row-shrink-stress", group: "Y", focus: "Shift+Enter 和 Backspace 交替（行容器收缩+DOM 序）",
 		channel: "bi-lines", text: () => plainLines(12, "\n"),
 		ops: (function () {
+			const src = plainLines(12, "\n");
+			const at = Math.round(src.length * 0.5);
+			const lineBreak = { type: "cdpKey", key: "Enter", shift: true };
 			const ops = [{ type: "caretRatio", ratio: 0.5 }];
-			for (let i = 0; i < 10; i++) ops.push({ type: "cdpKey", key: "Enter" }, { type: "cdpKey", key: "Backspace" });
-			ops.push({ type: "cdpKey", key: "Enter" }, { type: "cdpType", text: "新行内容" }, { type: "expectRows" });
+			for (let i = 0; i < 10; i++) {
+				ops.push(lineBreak);
+				if (i === 0) ops.push({ type: "expectSrc", expect: src.slice(0, at) + "\n" + src.slice(at) });
+				ops.push({ type: "cdpKey", key: "Backspace" });
+			}
+			ops.push({ type: "expectSrc", expect: src });
+			ops.push(lineBreak, { type: "cdpType", text: "新行内容" },
+				{ type: "expectSrc", expect: src.slice(0, at) + "\n新行内容" + src.slice(at) }, { type: "expectRows" });
 			return ops;
 		})(),
 	},
@@ -1303,6 +1320,21 @@ export const SCENARIOS = [
 		name: "Y5-focus-walk-bigdoc", group: "Y", focus: "50 行文档光标全扫（editSet 翻转差量）",
 		channel: "bi-text", text: () => plainLines(50, "\n"),
 		ops: [{ type: "caretSweep", n: 50 }, { type: "expectRows" }],
+	},
+	{
+		name: "Y6-scroll-after-block-edit", group: "Y", focus: "在块后输入、跨行选字并滚动，代码背景、语言名、引用和分隔线仍对齐原文",
+		channel: "bi-lines", text: () => scrollDraft,
+		ops: [
+			{ type: "caret", off: scrollDraft.length },
+			{ type: "cdpKey", key: "Enter", shift: true },
+			{ type: "cdpType", text: "继续输入" },
+			{ type: "expectSrc", expect: scrollDraft + "\n继续输入" },
+			{ type: "selectRange", from: scrollDraft.length - 4, to: scrollDraft.length + 3 },
+			checkScrolledBlocks,
+			{ type: "scrollEditor" },
+			{ type: "selectRange", from: scrollDraft.lastIndexOf("普通正文第 35 行"), to: scrollDraft.length - 2 },
+			checkScrolledBlocks,
+		],
 	},
 
 	// ===== Z 粘贴后编辑组合（2026-11-20 用户报障复现：v0.4.0 行级差量疑似缺陷）=====

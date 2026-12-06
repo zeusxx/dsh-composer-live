@@ -1,6 +1,8 @@
 # dsh-composer-live 架构深读
 
-> **TL;DR (English).** The DSH 0.1.5 composer is a Lexical contenteditable editor. This plugin makes the editor's real text invisible (`-webkit-text-fill-color: transparent`, keeping `color` so the caret still works) and paints a rendering overlay whose every character is positioned at the editor's own per-character Range-rect coordinates. The overlay never does its own layout, so caret misalignment is impossible by construction (measured ≤ 0.02 px, 0.00 per keystroke frame). The plugin injects zero official services: it reads the editor DOM into a "projection text" (chips → U+FFFC, `<br>`/paragraph → newline), and edits the draft exclusively through Lexical-native synthetic `beforeinput` events. This document walks through each layer, the pitfalls that shaped it, and the test system that guards it.
+> **Since 0.6.0**, the DSH Lexical editor owns the Markdown, selection, undo history and attachments. A separate reading surface lays out headings, lists, links, code and tables. Each visible text run maps back to its source offsets. The native editor handles composition, source mode and extended selections. The character overlay described below supplies its inline styling.
+
+阅读层位于官方输入框旁。文本映射使用与浏览器选区相同的 UTF-16 位置；段落、链接、表格单元格和任务框保留各自的原文范围。点击排版文字时，将可见位置换回官方选区。编辑链接或任务时先检查草稿，再向官方输入框提交一次局部替换。用户打字时，屏幕上的光标按当前阅读文字的实际位置绘制。进入输入法组字、文件引用或多字选区时交给原生绘制。
 
 本文面向想理解、修改或给本插件提交 PR 的人。全部结论来自对 dsh 0.1.5 客户端源码与真实 DOM 的实测（Chromium + Lexical 0.49）。
 
@@ -67,7 +69,7 @@ v0.1 的渲染层自己排版（按行建 div、复制度量、做对齐偏移�
 5. **合并定位段**——按「同样式 + 同视觉行 + 横向连续」合并成一个绝对定位段（span 数量从每字符一个压到每段一个）。
 6. **输出**——绝对定位渲染层，`pointer-events:none`，点击穿透。
 
-因为只剩编辑器一套排版引擎，**漂移/抖动/错位在物理上不可能发生**：任何度量维度怎么变，渲染坐标都是跟着编辑器量的。实测：行内格式/代码块/块后行/软换行全部场景偏差 ≤ 0.02px；真键盘连续打字 358 帧逐帧 delta = 0.00。
+在原生编辑状态下，浏览器测得的字符位置应先减去装饰层的左、上边界，再按行缓存。这样输入框滚动时，已有行的文字、块底色、语言标签和分隔线仍共用内容坐标。输入框与装饰层的相对位置或字体、内边距发生变化时，需要重新测量。回归用例 Y6 会在块后续写、选择、滚动，再用独立的浏览器选区测量文字与装饰的位置。
 
 ## 3. 透明化与层叠
 
@@ -167,7 +169,7 @@ dsh 0.1.5 前端是 CSS Modules——类名全带随机 hash（每次构建变�
 
 ## 8. 等宽字体体系
 
-语义（v0.2.4 定稿）：草稿含**已闭合**代码块 → 编辑器整框 + 渲染全段同步切等宽合成栈（同源变量）。为什么整框不逐行：大段粘贴是单文本锚跨全部行，DOM 按行换字体物理不可行；且打点循环的行号推进要同时认字面 `\n`，逐行方案的行号全落 0（E2E 实测字符 advance 两侧差 1.69px/字符累积）。
+从 0.6.0 起，阅读排版里的代码块和行内代码各自使用代码字体。回到原生绘制时，只把纯代码文字节点设为等宽。如果同一个文字节点同时包含正文和代码，该节点沿用原字体，原生选区及光标便能与文字对齐。
 
 合成栈（buildCodeFont）：代码字体栈**剔除含中文字形的字体**（CJK 关键词清单，含 "nf cn" 这类自带 1.2em 中文字形的变体）与**通用字族关键字**（`monospace` 等——Chromium 视其为软终点会拦截后续回退）后，拼上从哨兵元素（body 继承链）读出的界面栈。效果：拉丁字符走等宽、中文恒走界面栈——两侧换行点/字宽永远一致，因为中文的 advance 在哪个栈里都由界面字体决定。
 

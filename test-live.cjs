@@ -38,9 +38,13 @@ t('inline code', render('`a & b`'), '<div>' + MK('`') + '<code>a &amp; b</code>'
 t('del', render('~~删~~'), '<div>' + MK('~~') + '<del>删</del>' + MK('~~') + '</div>');
 t('safe link', render('[x](https://example.com)'), '<div>' + MK('[') + '<a href="https://example.com" target="_blank" rel="noopener noreferrer">x</a>' + MK('](https://example.com)') + '</div>');
 t('blocked js link', render('[x](javascript:alert(1))'), '<div>[x](javascript:alert(1))</div>');
+t('balanced parens keep complete URL and following punctuation', render('[接口](https://example.com/Function_(a(b)))，继续'), '<div>' + MK('[') + '<a href="https://example.com/Function_(a(b))" target="_blank" rel="noopener noreferrer">接口</a>' + MK('](https://example.com/Function_(a(b)))') + '，继续</div>');
+t('unclosed URL stays literal', render('[接口](https://example.com/Function_(a)'), '<div>[接口](https://example.com/Function_(a)</div>');
+t('quoted text in the URL stays inside href', render('[x](https://example.com/a"b(c))').includes('href="https://example.com/a&quot;b(c)"'), true);
 t('xss script', render('<script>alert(1)</script>'), '<div>&lt;script&gt;alert(1)&lt;/script&gt;</div>');
 t('image capsule', render('![alt](https://x.com/i.png)'), '<div><span class="dsh-cl-img">![alt](https://x.com/i.png)</span></div>');
 t('image capsule mixed', render('看 ![图](a.png) 和 `码`'), '<div>看 <span class="dsh-cl-img">![图](a.png)</span> 和 ' + MK('`') + '<code>码</code>' + MK('`') + '</div>');
+t('image capsule keeps nested parens and punctuation', render('![图](img(a(b)).png)。'), '<div><span class="dsh-cl-img">![图](img(a(b)).png)</span>。</div>');
 t('mixed', render('**粗** 和 `代码`'), '<div>' + MK('**') + '<strong>粗</strong>' + MK('**') + ' 和 ' + MK('`') + '<code>代码</code>' + MK('`') + '</div>');
 t('empty', render(''), '<div>' + NBSP + '</div>');
 t('digits untouched', render('版本 2.0 发布'), '<div>版本 2.0 发布</div>');
@@ -67,6 +71,9 @@ t('list dash', render('- 项目'), '<div><span class="dsh-cl-lmark">-</span> 项
 t('list star', render('* 项目'), '<div><span class="dsh-cl-lmark">*</span> 项目</div>');
 t('list ordered', render('1. 第一'), '<div><span class="dsh-cl-lmark dsh-cl-lnum">1.</span> 第一</div>');
 t('table sep', render('|---|---|'), '<div><span class="dsh-cl-tmark">|---|---|</span></div>');
+t('thematic break takes priority over list', render('- - -'), '<div><span class="dsh-cl-rule">- - -</span></div>');
+t('asterisk thematic break', render('  * * * '), '<div><span class="dsh-cl-rule">  * * * </span></div>');
+t('code block keeps a literal separator', render('```\n---\n```').includes('dsh-cl-rule'), false);
 t('not heading no space', render('#标题'), '<div>#标题</div>');
 t('not list no space', render('-项目'), '<div>-项目</div>');
 t('heading with code', render('# `代码` 结尾'), '<div><span class="dsh-cl-hmark">#</span> <span class="dsh-cl-heading">' + MK('`') + '<code>代码</code>' + MK('`') + ' 结尾</span></div>');
@@ -102,6 +109,8 @@ const cpf = mod._codeParaFlags;
 t('cpf plain', cpf(['a', 'b']), [false, false]);
 t('cpf with block', cpf(['```', 'code', '```', 'after']), [true, true, true, false]);
 t('cpf unclosed all plain', cpf(['```js', 'let x']), [false, false]);
+t('long fence ignores shorter, different and language fences until a valid closer', cpf(['````md', '```js', '```', '~~~~', '````js', '`````', '结尾']), [true, true, true, true, true, true, false]);
+t('a shorter fence does not close an unfinished block', cpf(['````', 'x', '```', 'y']), [false, false, false, false]);
 t('cpf empty', cpf([]), []);
 
 // ===== 键盘判定（decideKeyAction）=====
@@ -110,6 +119,11 @@ const M = { shift: false, ctrl: false, alt: false, meta: false };
 t('enter on open fence', decide('```', 3, 'Enter', M), { type: 'fence', insert: '\n\n```\n', cursor: 4 });
 t('enter on open fence with lang', decide('```js', 5, 'Enter', M), { type: 'fence', insert: '\n\n```\n', cursor: 6 });
 t('enter on tilde fence', decide('~~~', 3, 'Enter', M), { type: 'fence', insert: '\n\n~~~\n', cursor: 4 });
+t('enter uses the same number of markers as the opener', decide('  ~~~~sh', 8, 'Enter', M), { type: 'fence', insert: '\n\n  ~~~~\n', cursor: 9 });
+t('enter inside a longer fence does not complete a literal inner fence', decide('````\n```', 8, 'Enter', M), null);
+t('enter in unclosed fence ignores list and quote continuation', decide('````\n> 文本', 9, 'Enter', M), null);
+t('arrow-down stays within a longer fence at an inner fence', decide('````\nx\n```\ny\n````\n尾', 6, 'ArrowDown', M), null);
+t('arrow-down jumps out after the actual closer', decide('````\nx\n```\ny\n`````\n尾', 12, 'ArrowDown', M), { type: 'jumpout', cursor: 19 });
 t('enter mid-doc', decide('标题\n```', 8, 'Enter', M), { type: 'fence', insert: '\n\n```\n', cursor: 9 });
 // Shift+Enter 在围栏行同样补全（用户流：``` + Shift+Enter → 封闭代码块）
 t('shift-enter on open fence completes', decide('```', 3, 'Enter', { ...M, shift: true }), { type: 'fence', insert: '\n\n```\n', cursor: 4 });
@@ -212,6 +226,7 @@ t('wrap list mid-line', wrap('hello\nworld', 8, 8, 'list'), { insert: '- ', curs
 t('wrap list already has', wrap('- item', 6, 6, 'list'), null);
 t('wrap block no selection', wrap('text', 2, 2, 'block'), { insert: '```\n\n```\n', cursorStart: 6, cursorEnd: 6 });
 t('wrap block with selection', wrap('code here', 0, 9, 'block'), { insert: '```\ncode here\n```', cursorStart: 4, cursorEnd: 13 });
+t('wrapping a block uses more markers than the enclosed fence', wrap('```\nx\n```', 0, 9, 'block'), { insert: '````\n```\nx\n```\n````', cursorStart: 5, cursorEnd: 14 });
 t('wrap unknown kind', wrap('x', 0, 0, 'nope'), null);
 
 // ===== 语法高亮（highlightLine）=====
@@ -262,6 +277,8 @@ t('after closed block', icb('```\ncode\n```', 12), false);
 t('on fence line itself', icb('```', 3), false);
 t('plain text', icb('plain', 2), false);
 t('after close then new text', icb('```\nc\n```\n正文', 13), false);
+t('shorter fence is code on its own line', icb('````\n```\nx\n````', 8), true);
+t('no code at the start of the actual closing line', icb('````\n```\nx\n````', 11), false);
 
 // ===== 大段粘贴自动包代码块（decidePasteWrap）=====
 const pw = mod._decidePasteWrap;
@@ -274,7 +291,11 @@ t('wrap pads newline mid-text', pw('看这个', 3, code10).pad, '\n');
 t('wrap no pad after newline', pw('abc\n', 4, code10).pad, '');
 t('no wrap 8 lines', pw('', 0, code8), null);
 t('no wrap chinese prose', pw('', 0, prose12), null);
+t('one git command among nine lines of explanation does not wrap', pw('', 0, '准备仓库\n打开窗口\n确认目录\n查看工作区\ngit status\n阅读变更\n确认分支\n记录结果\n结束检查'), null);
+t('Markdown headings are not shell comments for paste detection', pw('', 0, '# 步骤\n## 准备\n## 开始\n## 运行\ngit status\n## 查看\n## 记录\n## 离开\n## 总结'), null);
+t('nine shell commands still wrap', pw('', 0, 'git status\ncd src\nls -a\nnpm run test\ngit diff\ngit log\necho done\ngit branch\ncd ..').lines, 9);
 t('no wrap cursor in code block', pw('```\nx', 6, code10), null);
+t('no wrap after shorter fence in unfinished outer block', pw('````\n```\n> x', 12, code10), null);
 t('no wrap content already fenced', pw('', 0, '```\ncode\n```\n' + code10), null);
 t('no wrap empty paste', pw('', 0, ''), null);
 t('wrap by size threshold', pw('', 0, 'let x = 1; '.repeat(500)), { insert: '```\n' + 'let x = 1; '.repeat(500) + '\n```\n', pad: '', lines: 1 });
@@ -285,6 +306,7 @@ t('wrap by size threshold', pw('', 0, 'let x = 1; '.repeat(500)), { insert: '```
 // 裸 >；单行/普通行/全引用块放行 null。
 const qp = mod._decideQuotePaste;
 t('quote paste 3 lines', qp('> 引用行', 5, '第一行\n第二行\n第三行'), { insert: '第一行\n> 第二行\n> 第三行', lines: 3 });
+t('quoted text inside an unclosed fence is literal', qp('````\n```\n> x', 12, '甲\n乙'), null);
 t('quote paste keeps blank as bare >', qp('> 引用', 4, '上行\n\n下行'), { insert: '上行\n>\n> 下行', lines: 3 });
 t('quote paste already quoted block → null', qp('> 引用', 4, '> 甲\n> 乙'), null);
 t('quote paste mixed keeps existing >', qp('> 引用', 4, '普通\n> 已带\n普通'), { insert: '普通\n> 已带\n> 普通', lines: 3 });
@@ -320,6 +342,7 @@ t('marks italic', am('*斜*', 2), ['italic']);
 t('marks code', am('`码`', 2), ['code']);
 t('marks list', am('- 项目', 3), ['list']);
 t('marks block', am('```\ncode', 7), ['block']);
+t('marks in a long fence ignore inner fence and literal emphasis', am('````\n```\n**x**\n````', 12), ['block']);
 t('marks none', am('普通文字', 2), []);
 t('marks boundary', am('**粗**', 0), ['bold']);
 
@@ -374,10 +397,50 @@ t('rd unordered bullet', rd('dsh-cl-lmark'), 'dsh-cl-lmark dsh-cl-rd dsh-cl-rd-b
 t('rd ordered keeps number', rd('dsh-cl-lmark dsh-cl-lnum'), 'dsh-cl-lmark dsh-cl-lnum');
 t('rd task checkbox', rd('dsh-cl-task'), 'dsh-cl-task dsh-cl-rd dsh-cl-rd-check');
 t('rd task done checked', rd('dsh-cl-task dsh-cl-task-done'), 'dsh-cl-task dsh-cl-task-done dsh-cl-rd dsh-cl-rd-check dsh-cl-rd-on');
+t('rd task prefix hidden without a bullet', rd('dsh-cl-lmark dsh-cl-task-prefix'), 'dsh-cl-lmark dsh-cl-task-prefix dsh-cl-rd');
+t('rd ordered task uses one marker too', rd('dsh-cl-lmark dsh-cl-lnum dsh-cl-task-prefix'), 'dsh-cl-lmark dsh-cl-lnum dsh-cl-task-prefix dsh-cl-rd');
+t('rd rule markers hidden', rd('dsh-cl-rule'), 'dsh-cl-rule dsh-cl-rd');
+t('rd nested syntax marker hidden', rd('dsh-cl-heading dsh-cl-mk'), 'dsh-cl-heading dsh-cl-mk dsh-cl-rd');
 t('rd tmark unchanged', rd('dsh-cl-tmark'), 'dsh-cl-tmark');
 t('rd content unchanged', rd('dsh-cl-cd'), 'dsh-cl-cd');
 t('rd plain unchanged', rd(''), '');
 t('rd foreign unchanged', rd('dsh-cl-ref'), 'dsh-cl-ref');
+
+// 字符绘制保留解析器给出的每一层样式。
+sandbox.Node = { ELEMENT_NODE: 1, TEXT_NODE: 3 };
+sandbox.document = { createElement: () => el('DIV', [
+  el('STRONG', [el('EM', [tx('粗斜')])]),
+  el('S', [el('CODE', [tx('任务内代码')])]),
+  el('SPAN', [tx('js')], { className: 'dsh-cl-lang' }),
+]) };
+t('native tokenizer keeps nested emphasis and strike through code', mod._tokenizeViaDom(''), [
+  { text: '粗斜', cls: 'dsh-cl-strong dsh-cl-em' },
+  { text: '任务内代码', cls: 'dsh-cl-dl dsh-cl-cd' },
+]);
+delete sandbox.document;
+delete sandbox.Node;
+
+function nativeText(value) {
+  const classes = new Set();
+  const host = { children: [], classList: classes };
+  classes.remove = classes.delete.bind(classes);
+  return { host, anchor: { kind: 'text', node: { nodeValue: value, parentElement: host } } };
+}
+const ns = { inCode: false }, cs = { inCode: true };
+const nativeInput = {};
+const beforeCode = nativeText('正文');
+const onlyCode = nativeText('```js\nx\n```');
+const afterCode = nativeText('正文二');
+const mixedCode = nativeText('正文\n```js\nx\n```\n正文二');
+const nativeLines = ['正文', '```js', 'x', '```', '正文二'];
+const nativeStates = [ns, cs, cs, cs, ns];
+t('native code fonts are applied only to code text hosts', mod._markCodeFonts(nativeInput,
+  [beforeCode.anchor, { kind: 'para' }, onlyCode.anchor, { kind: 'br' }, afterCode.anchor], nativeStates, nativeLines), '1,2,3');
+t('native text hosts around a block keep the original font',
+  [beforeCode, onlyCode, afterCode].map(({ host }) => host.classList.has('dsh-cl-mono')), [false, true, false]);
+t('mixed literal newlines keep one original font', mod._markCodeFonts(nativeInput, [mixedCode.anchor], nativeStates, nativeLines), '');
+t('native code font decoration is removed after the node structure changes',
+  [onlyCode, mixedCode].map(({ host }) => host.classList.has('dsh-cl-mono')), [false, false]);
 
 // ===== 富文本粘贴转 Markdown（v0.5.0）=====
 // DOM mock：el()/tx() 手写节点树喂 _mdNode；DOMParser 注入沙箱（parseFromString
@@ -436,15 +499,128 @@ sandbox.__mdTree = null;
 (() => {
   let now = 0;
   const tr = mod._plainPasteGestureTracker(1000, () => now);
-  t('gesture: idle not active', tr.active(), false);
-  tr.keydown({ key: 'V', ctrlKey: true, shiftKey: true });
-  t('gesture: armed at once', tr.active(), true);
+  const ctrl = { key: 'V', ctrlKey: true, shiftKey: true };
+  const meta = { key: 'v', metaKey: true, shiftKey: true };
+  const editor = {};
+  t('gesture: idle not active', tr.consume(editor), false);
+  tr.keydown(ctrl, editor);
+  t('gesture: armed at once', tr.consume(editor), true);
+  t('gesture: next paste is normal', tr.consume(editor), false);
+  tr.keydown(ctrl, editor);
   now = 1200;
-  t('gesture: expired', tr.active(), false);
-  tr.keydown({ key: 'v', metaKey: true, shiftKey: true });
-  t('gesture: metaKey re-arms', tr.active(), true);
-  tr.keydown({ key: 'b', ctrlKey: true, shiftKey: true });
-  t('gesture: other key ignored', tr.active(), true);
+  t('gesture: expired', tr.consume(editor), false);
+  tr.keydown(meta, editor);
+  t('gesture: metaKey re-arms', tr.consume(editor), true);
+  tr.keydown(ctrl, editor);
+  tr.keydown({ key: 'v', ctrlKey: true }, editor);
+  t('gesture: ordinary Ctrl+V clears the bypass', tr.consume(editor), false);
+  tr.keydown(ctrl, editor);
+  t('gesture: another editor does not inherit bypass', tr.consume({}), false);
+  t('gesture: mismatched paste clears the old scope as well', tr.consume(editor), false);
+  tr.keydown(ctrl, editor);
+  tr.reset();
+  t('gesture: blur or pointer interaction clears bypass', tr.consume(editor), false);
+  tr.keydown({ ...ctrl, isComposing: true }, editor);
+  t('gesture: ignores IME keyboard events', tr.consume(editor), false);
+})();
+
+const pasteDecision = mod._decideClipboardPaste;
+const quoteClip = { plain: '甲\n乙', html: '' };
+const codeClip = { plain: code10, html: '' };
+t('plain gesture skips quote continuation', pasteDecision(quoteClip, true, '> 引用', 4), { action: 'native' });
+t('plain gesture skips automatic code block', pasteDecision(codeClip, true, '', 0), { action: 'native' });
+t('same quoted text is adapted on ordinary paste', pasteDecision(quoteClip, false, '> 引用', 4), { action: 'quote', insert: '甲\n> 乙', lines: 2 });
+t('attachments with plain and HTML payload go to DSH unchanged', pasteDecision({ ...quoteClip, hasFiles: true, html: '<b>乙</b>' }, false, '> 引用', 4), { action: 'native' });
+
+// 延后插入和光标恢复都应尊重新的选区、草稿和输入法操作。
+(() => {
+  const pending = [];
+  const node = { nodeType: 3, nodeValue: '甲乙丙丁' };
+  const input = { firstChild: node, isConnected: true, contains: candidate => candidate === node,
+    getAttribute: name => name === 'contenteditable' ? 'true' : null };
+  const card = { contains: candidate => candidate === input };
+  const sel = { rangeCount: 1, anchorNode: node, focusNode: node, anchorOffset: 1, focusOffset: 2 };
+  const select = (start, end = start) => { sel.anchorOffset = start; sel.focusOffset = end; };
+  sel.removeAllRanges = () => {};
+  sel.addRange = range => select(range.startOffset, range.endOffset);
+  sandbox.Node = { TEXT_NODE: 3, ELEMENT_NODE: 1 };
+  sandbox.window.getSelection = () => sel;
+  sandbox.setTimeout = callback => pending.push(callback);
+  sandbox.document = {
+    activeElement: input,
+    createRange() {
+      return {
+        setStart(container, offset) { this.startContainer = container; this.startOffset = offset; },
+        setEnd(container, offset) { this.endContainer = container; this.endOffset = offset; },
+      };
+    },
+    execCommand(command, showUI, text) {
+      node.nodeValue = node.nodeValue.slice(0, sel.anchorOffset) + text + node.nodeValue.slice(sel.focusOffset);
+      select(sel.anchorOffset + text.length);
+    },
+  };
+  const edit = { start: 1, end: 2, insert: '**乙**', cursor: 1 };
+  mod._queueInputEdit(card, input, edit);
+  select(3);
+  pending.shift()();
+  t('late edit skips a selection changed through DOM', [node.nodeValue, sel.focusOffset], ['甲乙丙丁', 3]);
+
+  select(1, 2);
+  mod._queueInputEdit(card, input, edit);
+  node.nodeValue += '戊';
+  pending.shift()();
+  t('late edit skips a changed draft', node.nodeValue, '甲乙丙丁戊');
+
+  mod._queueInputEdit(card, input, edit);
+  pending.shift()();
+  t('an edit with the original selection replaces just that selection', node.nodeValue, '甲**乙**丙丁戊');
+  mod._invalidateInputEdit(card);
+  select(7);
+  pending.shift()();
+  t('late caret restore leaves a subsequent click in place', sel.focusOffset, 7);
+
+  node.nodeValue = '甲乙丙丁';
+  select(1, 2);
+  mod._queueInputEdit(card, input, edit);
+  card.__dshClComposing = true;
+  pending.shift()();
+  t('late edit leaves composition alone', node.nodeValue, '甲乙丙丁');
+
+  card.__dshClComposing = false;
+  input.focus = () => {};
+  let pasteCount = 0;
+  let appliedBeforeClick = 0;
+  let keptClick = 0;
+  sandbox.DataTransfer = class { setData(type, text) { this.text = text; } };
+  sandbox.ClipboardEvent = class { constructor(type, init) { this.type = type; Object.assign(this, init); } };
+  input.dispatchEvent = event => {
+    if (event.type !== 'paste' || !event.__dshClSynthetic) return true;
+    pasteCount++;
+    sandbox.document.execCommand('insertText', false, event.clipboardData.text);
+    return false;
+  };
+  for (let round = 0; round < 12; round++) {
+    const multiline = round % 2 === 1;
+    const base = multiline ? '甲乙\n丙丁' : '甲乙丙丁';
+    const expected = multiline ? '甲**乙\n丙**丁' : '甲**乙丙**丁';
+    node.nodeValue = base;
+    select(1, multiline ? 4 : 3);
+    mod._applyWrapAction(card, input, 'bold');
+    if (node.nodeValue === expected) appliedBeforeClick++;
+
+    mod._invalidateInputEdit(card);
+    select(0);
+    while (pending.length) pending.shift()();
+    if (node.nodeValue === expected && sel.focusOffset === 0) keptClick++;
+  }
+  t('selected bold commits with one paste before the next click, including cross-line selections', [appliedBeforeClick, pasteCount], [12, 12]);
+  t('the next click still owns the caret after all queued work has run', keptClick, 12);
+  delete sandbox.DataTransfer;
+  delete sandbox.ClipboardEvent;
+  delete sandbox.window.getSelection;
+  delete sandbox.Node;
+  delete sandbox.setTimeout;
+  delete sandbox.document;
 })();
 
 // clipboardHasFiles

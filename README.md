@@ -2,21 +2,21 @@
 
 <h1 align="center">dsh-composer-live</h1>
 
-<p align="center"><b>Type Markdown, see it rendered live</b> — with a caret-aware source/reading split and theme-following colors.</p>
+<p align="center"><b>Type Markdown and see it laid out live</b> in the DSH composer.</p>
 
 <p align="center">[English](./README.md) · [简体中文](./README.zh-CN.md)</p>
 
 <p align="center">
 <img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT">
 <img src="https://img.shields.io/badge/DSH-%3E%3D%200.1.5--rc.2-4c6ef5" alt="DSH >= 0.1.5-rc.2">
-<img src="https://img.shields.io/badge/tests-287%20unit%20%C2%B7%20170%20E2E-2ea44f" alt="tests">
+<img src="https://img.shields.io/badge/tests-335%20unit%20%C2%B7%20171%20E2E-2ea44f" alt="tests">
 </p>
 
 ![Live typing demo: inline styles, lists, task items, then a ```js code block auto-completes and highlights as you type](https://github.com/zeusxx/dsh-composer-live/raw/main/docs/screenshots/demo.gif)
 
-dsh-composer-live turns the DSH Web input box into an Open-WebUI-style live editor: you type Markdown, it renders as you type — bold, italic, code blocks with syntax highlighting, lists, quotes, tables — while the draft itself stays plain Markdown source, so what you send is exactly what you typed.
+dsh-composer-live gives the DSH Web composer live Markdown formatting for bold, italic, highlighted code blocks, lists, quotes, and tables. DSH sends the Markdown source of the current draft.
 
-Since **v0.3.0** it also does what Obsidian's live preview does: **the line your caret is on shows the raw Markdown** (editable, markers visible), **every other line renders in clean reading form** — markers hidden, `-` list items become bullet dots, `- [ ]` / `- [x]` tasks become real checkboxes. And all colors now **follow your theme/skin** via official DSH variables — inline code looks the same while typing as it does after sending.
+Headings, lists and tables use their own layout. Click a link label to edit its text and address, or click a checkbox to update the Markdown task. Long code lines and wide tables scroll horizontally within the draft. Use the source button to see every Markdown character.
 
 It is a **pure browser-side plugin**: zero runtime dependencies, no service injection, no patches to official code. It layers on top of the official 0.1.5+ Lexical composer without touching what DSH already does natively.
 
@@ -24,9 +24,9 @@ It is a **pure browser-side plugin**: zero runtime dependencies, no service inje
 
 ## Screenshots
 
-### Focus-line source/reading split (v0.3.0)
+### Focus line in the earlier overlay (v0.3.0)
 
-Caret line shows raw markers (with the blinking caret); every other line is reading form — hidden `##`/`>`/`**`, bullet dots, checkbox tasks, ordered numbers kept.
+This screenshot shows the earlier overlay. It displays raw markers on the caret line and hides them elsewhere while keeping the source text's spacing and character positions.
 
 ![Focus line: source form on the caret line, reading form everywhere else](https://github.com/zeusxx/dsh-composer-live/raw/main/docs/screenshots/focus-line.png)
 
@@ -46,63 +46,64 @@ Selecting text floats B / italic / code / link buttons above the selection (Open
 
 ## Features
 
-### Focus-line source/reading split (v0.3.0)
+### Reading layout (v0.6.0)
 
-Obsidian-style live preview: **the line your caret/selection is on shows raw Markdown markers** (editable), **every other line renders in reading form** — inline markers (`**`, `` ` ``, `~~`, `[]()`) and `##` / `>` prefixes are hidden, unordered `-` becomes a bullet dot, task `[ ]` / `[x]` become real checkboxes (checked = green with a tick), ordered lists keep their numbers. Table rows and code fences always stay in source form (they are editing structure). When the composer is not focused, all lines are in reading form — a clean preview.
+When the plugin detects Markdown markers, the reading view lays out headings, paragraphs, lists, and quotes. Complete tables render as tables, and closed code blocks show highlighted code with the fences hidden. Wide tables and long code lines scroll within their blocks.
 
-Hiding is paint-only (`color:transparent` on the absolutely-positioned render segments; symbols drawn as pseudo-elements on those segments) — character slots are preserved, so caret alignment is unaffected.
+Clicking the visible text puts the DSH caret at the corresponding character in the draft. Moving the caret onto a hidden marker or URL can reveal just that inline span. Click a link label to edit its text and address, or click a task checkbox to update `[ ]` or `[x]` in the source.
 
-### Theme-following colors (v0.3.0)
+Plain text uses the original editor layout. The composer also uses that layout during selection, IME composition, and candidate menus, or when it cannot map the caret to the reading view. Use the `</>` button to show the entire Markdown source at any time.
 
-No hardcoded palette any more: accents follow `--dsw-alias-link`, inline-code background follows `--dsw-alias-markdown-inline-code` (**typing and sent-message colors finally match**), code-block background follows `--dsw-alias-markdown-code-block`, syntax tokens follow the official `--shiki-token-*` theme, markers follow `--dsw-alias-label-dimmed`, task-done follows the success token, toolbar/toast follow surface tokens. Change skin or theme and the composer follows automatically; on hosts without these variables (DSH 0.1.x) it falls back to the built-in light/dark palette.
+### Light and dark themes
+
+The reading view has light and dark palettes. The earlier overlay and toolbar use DSH theme variables where available, including `--dsw-alias-link`, `--dsw-alias-markdown-inline-code`, and `--shiki-token-*`, with built-in fallbacks.
 
 ### Live Markdown rendering
 
-- Inline styles render as you type: `**bold**`, `*italic*`, `` `code` `` (theme accent capsule), `~~strikethrough~~`, `[links](url)` (whitelisted protocols), `![images](url)` capsules.
-- **Character-perfect caret alignment.** Marker characters (`**`, `` ` ``, `~~`, `[]()`) are dimmed but keep their exact width, and bold/headings use paint-only faux-bold — so the rendered line stays character-for-character aligned with the invisible editor text. The caret lands precisely everywhere, including inside formatted spans, with zero drift while typing.
-- Task list items: `- [ ]` / `- [x]` render as checkbox capsules; completed items get struck through.
-- The draft always remains plain Markdown source. Rendering is purely visual — the message you send is the source text you typed.
+- Inline styles render as you type, including `**bold**`, `*italic*`, `` `code` ``, `~~strikethrough~~`, and `[links](url)`. Balanced parentheses are preserved in URLs, and trailing punctuation remains outside the link.
+- The reading view shows `![images](url)` as Markdown text. The earlier overlay styles this syntax as a capsule. DSH handles image attachments.
+- Task list items `- [ ]` and `- [x]` become interactive checkboxes in the reading view. Completed items have strikethrough text.
 
 ### Code blocks
 
 - Typing ``` shows plain text until the fence **closes** — no half-rendered blocks while you are still typing.
 - **Shift+Enter on an open fence** auto-completes a closed block (blank line + closing fence + trailing line) and puts the caret inside, ready to code.
 - ↓ on the last content line of a closed block jumps below the block.
-- Zero-dependency regex syntax highlighting: js/ts/py/sh/json/yml/css/html, auto-detected from content when unlabeled — Chinese prose is never misdetected as code.
-- Language label on the fence line; token colors follow the official shiki theme (GitHub palette as fallback); fence characters dimmed.
-- Monospace: while a closed code block is present, the whole composer (editor + overlay) switches to a monospace stack synced with the official code font. CJK characters deliberately stay on the UI font so line wrapping never diverges between the two layers.
+- Syntax highlighting supports languages including js/ts/py/sh/json/yml/css/html. For unlabeled fences, the plugin tries to infer a language from the block contents.
+- The reading view shows a language label above the code. The earlier overlay dims the fences and puts the label near the opening fence.
+- Code blocks and inline code use a local monospace font. The surrounding prose retains its usual typeface.
 
 ### Lists, quotes, tables
 
 - **Enter** at the end of a list line continues it: `-`/`*`/`+` markers kept, ordered markers increment (`1.` → `2.`, `3)` → `4)`), indentation kept. **Enter on an empty item exits the list** — two Shift+Enter presses end a list.
 - `> ` quote lines continue the same way (`>text` without a space counts too); Enter on an empty quote item exits.
-- **Tab / Shift+Tab** indent / outdent by 2 spaces — single line or whole selection block. Tab with the caret in a list marker or leading whitespace nests the item. Tab is fully intercepted: it never moves focus out of the composer.
+- **Tab / Shift+Tab** indent or outdent a single line or the whole selection by 2 spaces. Tab with the caret in a list marker or leading whitespace nests the item. DSH handles keys while a candidate menu is open.
 - A table header row (`|a|b|`, ≥ 2 columns) followed by **Enter** completes the `|---|---|` separator row plus a blank line, caret on the blank line.
 
 ### Toolbars and shortcuts
 
-- **Format toolbar (outside the composer card since v0.2.14)**: B / italic / code / link / list / code block / expand. Wraps the selection, or inserts empty markers at the caret; B lights up when the caret sits inside `**…**`. The bar is a standalone strip directly above the composer card, card-aligned width, taking no space inside the input area — it never overlaps content or image attachments.
+- **Format toolbar (outside the composer card since v0.2.14)**: B / italic / code / link / list / code block / expand. Wraps the selection or inserts empty markers at the caret. B lights up when the caret sits inside `**…**`. The toolbar matches the card width and sits above the draft and attachments.
 - **Selection floating format bar** (Open WebUI style, **off by default**): select text and B/italic/code/link appear above the selection. Toggle it from the toolbar button (state is remembered).
 - **Ctrl+B / Ctrl+I / Ctrl+E** for bold / italic / inline code — which also blocks the browser's native contenteditable bold that would silently insert real `<b>` tags into the draft.
 
 ### Paste handling
 
-- **Rich-text paste to Markdown (v0.5.0)**: content copied from web pages / Word / other AI chats keeps its formatting (bold/italic, lists, tables, code blocks) — the clipboard's `text/html` flavor is converted to clean Markdown source before insertion (zero-dependency built-in converter). Escape hatches: image pastes, the Ctrl/Cmd+Shift+V paste-without-formatting gesture (1-second window), and plain paragraphs (no formatting gain) all take the official native path; one Ctrl+Z undoes the conversion.
-- Large pastes (> 8 lines or > 4 KB) that look like code or logs are **automatically wrapped in a code fence** — one undo step, with a toast hint. Chinese prose is not misdetected; no wrapping when the caret is already inside a code block or the paste itself contains fences.
+- **Rich-text paste to Markdown (v0.5.0)**: the built-in converter can keep bold, italic, lists, tables, and code blocks from web pages, Word, or other chats. DSH handles clipboards containing files. Ctrl/Cmd+Shift+V skips all plugin paste transformations, including quote continuation and automatic fencing. One undo step reverses a transformation.
+- Large pastes (over 8 lines or 4096 characters) with enough signs of code are **automatically wrapped in a code fence**. Nine lines of prose with a single `git status` stay as pasted. Text also stays as pasted inside a code block or if it already includes a fence.
 - **Quote continuation**: pasting 2+ lines with the caret on a quote line prefixes every following line with `> `.
 - **Marker escaping (v0.5.0)**: `\*` and `` \` `` render literally (CommonMark semantics) — the backslash dims, the star/backtick shows as-is, no formatting triggers.
 
 ### Source mode & render fuse (v0.5.0)
 
 - **Source-mode global toggle** (toolbar `</>` button): one click switches the composer back to the official plain rendering with all Markdown markers visible — for inspecting marker structure or copying exact source. Off by default, remembered across sessions, takes effect instantly.
-- **Render fuse**: if any stage of the render pipeline throws (most likely on official DOM changes), the transparent-text mode is stripped automatically and the composer falls back to official display, with a console trace and a page-level degrade flag — the input always stays readable; it can never end up looking empty.
+- **Render fallback**: if rendering throws an error, the plugin restores the original DSH display and logs the error to the browser console. Reload the page to retry rendering.
 
 ### Esc dispatch, themes, compatibility
 
 - **Esc** does the right thing in context: open candidate menus → official handler; expanded composer → collapse; generation in progress → stop generating.
 - One-key **70vh expand** for long-form writing.
-- Light/dark theme aware; IME-safe (composition input never flashes); rendering is rAF-batched and incremental.
-- **@ mention chips** stay official and editable. Paragraphs containing chips gracefully degrade to official rendering (chip widths cannot be replicated; zero misalignment wins). Text decorations are unaffected — `/` commands and skill-name references are painted in the official reference colour, and the official hover background is disabled (it paints above the render layer and would cover the text).
+- Light and dark theme support. DSH handles text composition, and the format toolbar pauses format actions while the IME is composing.
+- Drafts containing **@ file-reference chips** use the original editing layout for the whole draft. DSH displays and edits the chips. `/` commands and skill-name references retain the official reference color.
 - Also fixes two official positioning glitches when image attachments are present: the trigger menu floating far above the composer, and toolbars overlapping thumbnails.
 
 ### Not duplicated from DSH 0.1.5
@@ -134,7 +135,7 @@ The official composer already provides — and this plugin deliberately does not
 - A **Chromium-based browser** (Chrome, Edge, …): the transparency technique relies on `-webkit-text-fill-color`.
 - OS-independent — it is pure DOM/CSS with no native dependencies.
 
-**Verified DSH versions** — every release runs the full 170-scenario E2E suite on two live instances covering both supported generations:
+**Verified DSH versions** — every release runs the full 171-scenario E2E suite on two live instances covering both supported generations:
 
 | DSH version | Status |
 | --- | --- |
@@ -173,21 +174,18 @@ Typical flows:
 
 ## How it works
 
-The official composer is a Lexical contenteditable editor. This plugin makes its text invisible with `-webkit-text-fill-color: transparent` (the `color` property is kept, so the caret and official decorations keep working) and paints its own rendering layer — with every rendered character positioned at the editor's real text coordinates, measured per-character from Range rects.
+The DSH Lexical editor owns the draft, keyboard input, and undo history. The reading view uses a separate HTML layout and records where its visible text appears in the Markdown source. The plugin uses those positions to pass clicks, selections, and caret movements to the editor. Once DSH takes over a selection, copying and cutting use the source text.
 
-Because the overlay never does its own layout, alignment bugs (drift, jitter, misplacement) cannot exist by construction: measured deviation is ≤ 0.02px across scenarios, 0.00 per keystroke frame.
+The earlier overlay works within the original editing layout. It paints formatting at measured character positions and reuses measurements for unchanged lines where possible. It follows the source line breaks and widths. The reading view has its own spacing, text sizes, and indentation.
 
-**Row-level differential rendering (v0.4.0)** — the overlay is split into a background layer plus one positioned container per line, with segment coordinates relative to the line head. Typing re-renders only the 1–2 changed lines (a 60-keystroke burst on a 200-line document rewrites exactly **one** line container — 0 long tasks, versus 33 tasks peaking at 170 ms before), and cursor moves across lines rewrite only the old and new line. Re-flowing an upstream line shifts downstream lines with a single `style.top` write each — no re-measuring, no re-parsing. Steady-state typing cost is decoupled from document length.
-
-The plugin injects no official services. It reads the editor DOM directly and derives a "projection text" (chips → U+FFFC, `<br>`/paragraph boundaries → newlines), which keeps it immune to client API churn; DOM anchoring uses stable `data-` attributes instead of hashed CSS-module class names. Draft edits (list continuation, fence completion, indenting…) go through Lexical-native channels — synthetic `beforeinput` events that preserve the undo stack — never direct DOM mutation.
+The plugin reads the editor DOM to map positions in the draft, counting `br` and paragraph boundaries as newlines and leaving a placeholder for each file chip. It identifies the composer by `data-` attributes. Formatting a selection, continuing a quote, and other draft edits use DSH's editing or paste handlers.
 
 See [docs/architecture.md](./docs/architecture.md) for the full deep dive.
 
 ## Known limitations
 
-- Paragraphs containing **@ chips** render as plain official text (chip widths cannot be replicated; zero misalignment wins). Text-ref decorations are unaffected.
-- Block visuals (headings, quotes, lists, table markers) are paint-only — color, weight, background. Never font size, line height, or indentation; the source layout is preserved so line metrics never change.
-- Whole-composer monospace applies whenever a closed code block is present (not per-line — a literal-`\n` single-text-node draft makes per-line font switching physically impossible).
+- Table separators, code fences, and some blank lines have no corresponding position in the reading view. Use `</>` to edit those markers directly.
+- When the native editor handles a selection or composition, a text node containing both prose and code uses the normal text font to keep the caret aligned.
 - Fence-completion caret placement waits 80 ms for Lexical's async commit; on very slow machines the caret may occasionally land slightly late.
 - ↓ jump-out only triggers on the last content line of a **closed** block; an unclosed fence falls through to the official handler.
 - "Stop generating" is matched by aria-label (English and Chinese enumerated); if upstream renames the label, use the button directly.
@@ -207,8 +205,8 @@ This plugin focuses purely on the **editing experience**. Other composer plugins
 ## Development
 
 ```bash
-node test-live.cjs      # 287 unit tests (pure functions, no browser needed)
-node e2e/run-e2e.mjs    # 170-scenario × 10-invariant E2E suite against a live instance
+node test-live.cjs      # 335 unit tests (pure functions, no browser needed)
+node e2e/run-e2e.mjs    # 171-scenario × 10-invariant E2E suite against a live instance
 node e2e/run-perf.mjs   # performance gate: idle 0 renders, typing frame median <20ms, long tasks ≤8 (loose anti-regression thresholds)
 ```
 
@@ -224,13 +222,13 @@ Version discipline: every change bumps `package.json` and gets a [CHANGELOG.md](
 The transparency trick (`-webkit-text-fill-color`) and several caret behaviors are Chromium-specific. Firefox/Safari would need a different approach.
 
 **Does it change what I send?**
-No. The draft is always plain Markdown source; rendering is purely visual.
+DSH sends the Markdown source of the current draft. Link edits, task toggles, formatting actions, and paste conversions update that draft before you send it.
 
 **Is per-character measurement slow?**
-It is batched per render frame and merged into a few absolutely-positioned spans. The overlay is `pointer-events: none` and out of flow, so it causes no reflow of the editor. Measured per-keystroke delta is 0; no perceptible input latency.
+The earlier overlay batches updates per frame and reuses measurements for unchanged lines. The reading view uses the browser's normal layout. Actual timings vary with the draft, theme, and host. Use the performance script above to measure them.
 
 **Will a DSH update break it?**
-Zero service injection plus `data-`-attribute anchoring make it resilient to routine updates (class-name hash churn, client API refactors). When the official composer *architecture itself* changes — as 0.1.1 → 0.1.5 did, textarea → Lexical — the plugin needs a port. This plugin *is* that port: `dsh-composer-md` was its 0.1.x predecessor and is now discontinued.
+The plugin finds the editor through `data-` attributes. Changes to editor structure, input events, or theme variables can affect compatibility. When DSH 0.1.5 moved from a textarea to Lexical, this plugin replaced its predecessor, `dsh-composer-md`.
 
 ## Feedback
 
