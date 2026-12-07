@@ -654,5 +654,11 @@ t('conv: word-style nested junk', conv(BODY([
   el('P', [el('O:P', [])], { className: 'MsoNormal' }),
 ])), 'Word 段落 内联');
 
+const placeholder = mod._compositionPlaceholder;
+t('组字节点尾的宿主占位符', placeholder('ni\u200b末尾', 'ni末尾'), 2);
+t('已有零宽字符和组字占位同时存在', placeholder('n\u200bi\u200b', 'n\u200bi'), 3);
+t('用户输入的零宽字符保留', placeholder('ni\u200b', 'ni\u200b'), -1);
+t('另有原文变化时不推测组字占位', placeholder('ni\u200ba', 'nid'), -1);
+
 console.log(`\n结果: ${pass} 通过 / ${fail} 失败`);
 process.exit(fail ? 1 : 0);

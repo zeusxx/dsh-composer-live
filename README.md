@@ -9,7 +9,7 @@
 <p align="center">
 <img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT">
 <img src="https://img.shields.io/badge/DSH-%3E%3D%200.1.5--rc.2-4c6ef5" alt="DSH >= 0.1.5-rc.2">
-<img src="https://img.shields.io/badge/tests-335%20unit%20%C2%B7%20171%20E2E-2ea44f" alt="tests">
+<img src="https://img.shields.io/badge/tests-339%20unit%20%C2%B7%20171%20E2E-2ea44f" alt="tests">
 </p>
 
 ![Live typing demo: inline styles, lists, task items, then a ```js code block auto-completes and highlights as you type](https://github.com/zeusxx/dsh-composer-live/raw/main/docs/screenshots/demo.gif)
@@ -52,7 +52,7 @@ When the plugin detects Markdown markers, the reading view lays out headings, pa
 
 Clicking the visible text puts the DSH caret at the corresponding character in the draft. Moving the caret onto a hidden marker or URL can reveal just that inline span. Click a link label to edit its text and address, or click a task checkbox to update `[ ]` or `[x]` in the source.
 
-Plain text uses the original editor layout. The composer also uses that layout during selection, IME composition, and candidate menus, or when it cannot map the caret to the reading view. Use the `</>` button to show the entire Markdown source at any time.
+When you type with an IME, the native editor receives the keystrokes and the reading view shows the composition in place. Plain text, extended selections and DSH candidate menus use the original editor layout. The composer also returns to that layout if it cannot locate the caret in the reading view. Use the `</>` button to show the entire Markdown source.
 
 ### Light and dark themes
 
@@ -205,7 +205,7 @@ This plugin focuses purely on the **editing experience**. Other composer plugins
 ## Development
 
 ```bash
-node test-live.cjs      # 335 unit tests (pure functions, no browser needed)
+node test-live.cjs      # 339 unit tests (pure functions, no browser needed)
 node e2e/run-e2e.mjs    # 171-scenario × 10-invariant E2E suite against a live instance
 node e2e/run-perf.mjs   # performance gate: idle 0 renders, typing frame median <20ms, long tasks ≤8 (loose anti-regression thresholds)
 ```

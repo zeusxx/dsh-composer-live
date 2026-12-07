@@ -2,7 +2,7 @@
 
 > **Since 0.6.0**, the DSH Lexical editor owns the Markdown, selection, undo history and attachments. A separate reading surface lays out headings, lists, links, code and tables. Each visible text run maps back to its source offsets. The native editor handles composition, source mode and extended selections. The character overlay described below supplies its inline styling.
 
-阅读层位于官方输入框旁。文本映射使用与浏览器选区相同的 UTF-16 位置；段落、链接、表格单元格和任务框保留各自的原文范围。点击排版文字时，将可见位置换回官方选区。编辑链接或任务时先检查草稿，再向官方输入框提交一次局部替换。用户打字时，屏幕上的光标按当前阅读文字的实际位置绘制。进入输入法组字、文件引用或多字选区时交给原生绘制。
+阅读层位于官方输入框旁。文本映射使用与浏览器选区相同的 UTF-16 位置。段落、链接、表格单元格和任务框保留各自的原文范围。点击排版文字时，将可见位置换回官方选区。编辑链接或任务时先检查草稿，再向官方输入框提交一次局部替换。打字时将原生选区的焦点与阅读层的光标对齐，宿主按同一位置滚动。中文组字由原生编辑器处理，阅读层从原生选区和正文取出当前拼音。文件引用、多字选择或无法确定位置时使用原生布局。
 
 本文面向想理解、修改或给本插件提交 PR 的人。全部结论来自对 dsh 0.1.5 客户端源码与真实 DOM 的实测（Chromium + Lexical 0.49）。
 

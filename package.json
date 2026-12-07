@@ -1,6 +1,6 @@
 {
   "name": "dsh-composer-live",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "description": "DSH Markdown editor with DSH live preview for the DSH composer — Markdown typed in it renders as you type: code blocks, task lists, format toolbar. · DSH Markdown 输入框：实时预览、代码块、任务列表、格式工具栏。",
   "icon": "./assets/icon-180.png",
   "type": "module",

@@ -9,7 +9,7 @@
 <p align="center">
 <img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT">
 <img src="https://img.shields.io/badge/DSH-%3E%3D%200.1.5--rc.2-4c6ef5" alt="DSH >= 0.1.5-rc.2">
-<img src="https://img.shields.io/badge/tests-335%20unit%20%C2%B7%20171%20E2E-2ea44f" alt="tests">
+<img src="https://img.shields.io/badge/tests-339%20unit%20%C2%B7%20171%20E2E-2ea44f" alt="tests">
 </p>
 
 ![实时打字演示：行内格式、列表、任务项，```js 代码块自动补全并语法高亮](https://github.com/zeusxx/dsh-composer-live/raw/main/docs/screenshots/demo.gif)
@@ -52,7 +52,7 @@ dsh-composer-live 把 DSH Web 的输入框变成实时 Markdown 编辑器，支�
 
 点击正文时，插件把屏幕上的位置对应到草稿中的字符，并把光标交给 DSH 编辑器。光标移到隐藏的星号、反引号或网址上时，可以临时展开所在的行内片段。点击链接名称可编辑名称和地址，点击任务复选框会更新原文里的 `[ ]` 或 `[x]`。
 
-普通文本沿用输入框布局。选区、输入法组字、候选菜单打开时，以及无法把光标准确对应到可见文字时，使用原有编辑布局。工具栏的 `</>` 按钮可随时显示全文源码。
+在已经排版的草稿里输入拼音时，原生输入框接收按键，拼音和选定的汉字显示在正在编辑的位置。普通文本、选中多字、打开 DSH 候选菜单，或无法对应光标位置时，使用原有编辑布局。工具栏的 `</>` 按钮可随时显示全文源码。
 
 ### 明暗主题
 
@@ -196,7 +196,7 @@ DSH 的 Lexical 编辑器负责保存草稿、接收键盘输入和管理撤销�
 ## 开发
 
 ```bash
-node test-live.cjs      # 335 项单测（纯函数，无需浏览器）
+node test-live.cjs      # 339 项单测（纯函数，无需浏览器）
 node e2e/run-e2e.mjs    # 171 场景 × 10 不变量的 E2E 套件（对着运行中的实例测）
 node e2e/run-perf.mjs   # 性能门槛：空闲零渲染、打字帧中位 <20ms、长任务 ≤8（宽松防退化阈值）
 ```
