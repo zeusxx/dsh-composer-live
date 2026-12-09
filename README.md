@@ -56,7 +56,7 @@ When you type with an IME, the native editor receives the keystrokes and the rea
 
 ### Light and dark themes
 
-The reading view has light and dark palettes. The earlier overlay and toolbar use DSH theme variables where available, including `--dsw-alias-link`, `--dsw-alias-markdown-inline-code`, and `--shiki-token-*`, with built-in fallbacks.
+The composer reads colors from the DSH message renderer. Prose, links, inline code, quotes, syntax highlighting, and tables update when you change the theme or skin. On older hosts without that renderer, the plugin uses available DSH theme variables, the current text color, and system colors.
 
 ### Live Markdown rendering
 

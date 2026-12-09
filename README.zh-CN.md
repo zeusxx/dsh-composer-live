@@ -56,7 +56,7 @@ dsh-composer-live 把 DSH Web 的输入框变成实时 Markdown 编辑器，支�
 
 ### 明暗主题
 
-阅读排版有各自的浅色和深色配色。原有浮层及工具栏尽量使用 DSH 的主题变量，例如链接颜色 `--dsw-alias-link`、行内代码底色 `--dsw-alias-markdown-inline-code` 和语法高亮颜色 `--shiki-token-*`。宿主缺少这些变量时使用内置配色。
+输入框读取 DSH 对话正文实际使用的颜色。切换明暗主题或皮肤时，正文、链接、行内代码、引用、代码高亮和表格会一起更新。旧版 DSH 如果没有提供 Markdown 渲染组件，插件会使用可用的 DSH 主题变量，再回退到当前文字色和系统颜色。
 
 ### Markdown 实时渲染
 
