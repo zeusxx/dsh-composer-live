@@ -12,7 +12,15 @@
 <img src="https://img.shields.io/badge/tests-339%20unit%20%C2%B7%20171%20E2E-2ea44f" alt="tests">
 </p>
 
-![实时打字演示：行内格式、列表、任务项，```js 代码块自动补全并语法高亮](https://github.com/zeusxx/dsh-composer-live/raw/main/docs/screenshots/demo.gif)
+![在输入框中粘贴代码审查提示词，查看任务清单和高亮代码](https://github.com/zeusxx/dsh-composer-live/raw/main/docs/screenshots/prompt-demo.gif)
+
+用 Chrome 或 Edge 打开 DeepSeek Harness 网页版（0.1.5-rc.2 或以上）。运行下面的命令后，重启 DSH 网页版。
+
+```sh
+dsh plugin --profile web add dsh-composer-live
+```
+
+[试一段代码审查提示词，看看预览和 Markdown 原文](https://github.com/zeusxx/dsh-composer-live/blob/main/docs/markdown-prompt.md)
 
 dsh-composer-live 把 DSH Web 的输入框变成实时 Markdown 编辑器，支持加粗、斜体、带语法高亮的代码块、列表、引用和表格。发送时使用当前草稿的 Markdown 源文本。
 

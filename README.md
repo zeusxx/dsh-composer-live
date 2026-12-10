@@ -12,7 +12,15 @@
 <img src="https://img.shields.io/badge/tests-339%20unit%20%C2%B7%20171%20E2E-2ea44f" alt="tests">
 </p>
 
-![Live typing demo: inline styles, lists, task items, then a ```js code block auto-completes and highlights as you type](https://github.com/zeusxx/dsh-composer-live/raw/main/docs/screenshots/demo.gif)
+![A pasted review prompt becomes a task list and highlighted JavaScript](https://github.com/zeusxx/dsh-composer-live/raw/main/docs/screenshots/prompt-demo.gif)
+
+Use Chrome or Edge with DeepSeek Harness Web (0.1.5-rc.2 or later). Install the plugin and restart DSH Web.
+
+```sh
+dsh plugin --profile web add dsh-composer-live
+```
+
+[Try the code-review prompt and compare the Markdown source](https://github.com/zeusxx/dsh-composer-live/blob/main/docs/markdown-prompt.md)
 
 dsh-composer-live gives the DSH Web composer live Markdown formatting for bold, italic, highlighted code blocks, lists, quotes, and tables. DSH sends the Markdown source of the current draft.
 
