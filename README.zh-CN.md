@@ -22,6 +22,8 @@ dsh plugin --profile web add dsh-composer-live
 
 [试一段代码审查提示词，看看预览和 Markdown 原文](https://github.com/zeusxx/dsh-composer-live/blob/main/docs/markdown-prompt.md)
 
+发送后也想看清表格和清单？[Prompt Reader](https://github.com/zeusxx/dsh-prompt-reader/blob/main/README.zh-CN.md) 会在旧对话里排版已发消息，点一条就能核对 Markdown 源码。两款插件可以单独使用。
+
 dsh-composer-live 把 DSH Web 的输入框变成实时 Markdown 编辑器，支持加粗、斜体、带语法高亮的代码块、列表、引用和表格。发送时使用当前草稿的 Markdown 源文本。
 
 草稿里的标题、列表和表格各自排版。点击链接名称可以就地修改文字和地址，点击复选框可以更新任务状态。长代码和宽表格可以在各自区域内横向滚动。点击源码按钮，可以查看和编辑全部 Markdown 字符。
