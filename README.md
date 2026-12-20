@@ -22,7 +22,9 @@ dsh plugin --profile web add dsh-composer-live
 
 [Try the code-review prompt and compare the Markdown source](https://github.com/zeusxx/dsh-composer-live/blob/main/docs/markdown-prompt.md)
 
-Want to read the same tables after sending? [Prompt Reader](https://github.com/zeusxx/dsh-prompt-reader) formats sent messages and lets you inspect the Markdown of a single prompt. Both plugins work independently.
+Before sending, [Model Highlight](https://awesome-dsh-plugin.com/p/zeusxx/dsh-model-highlight/) tints the model button when the model or provider differs from your usual choice. Switch back and keep your draft.
+
+Want to read the same tables after sending? [Prompt Reader](https://github.com/zeusxx/dsh-prompt-reader) formats sent messages and lets you inspect the Markdown of a single prompt. All three plugins work independently.
 
 dsh-composer-live gives the DSH Web composer live Markdown formatting for bold, italic, highlighted code blocks, lists, quotes, and tables. DSH sends the Markdown source of the current draft.
 
