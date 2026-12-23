@@ -2,6 +2,10 @@
 
 > 更新日志以中文记录。Changelog entries are written in Chinese.
 
+## 0.6.10（2026-12-23）
+
+- 修复排队消息条遮住格式工具栏上缘的问题。展开和收起排队列表时，消息条与工具栏之间都保留间距。感谢 @GUODnuli 提交 [PR #1](https://github.com/zeusxx/dsh-composer-live/pull/1)。
+
 ## 0.6.9（2026-12-15）
 
 - 选中文字时保留列表缩进、段落间距和换行位置。标题、引用、代码块和表格也保持排版，复制和剪切仍取自 Markdown 原文。
