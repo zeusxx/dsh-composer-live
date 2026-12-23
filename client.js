@@ -1513,6 +1513,11 @@ window.__ModuleLoader__.load({
 				// 会比卡突出）。背景不透明（沿用 v0.2.8 教训：透底会与后方内容混色）。
 				"." + TOOLBAR + "{display:flex;align-items:center;box-sizing:border-box;height:" + TB_HEIGHT + ";padding:0 12px;gap:2px;margin:0 0 6px;border-radius:12px;background:var(--dsh-cl-control-bg);color:var(--dsh-cl-control-fg);border:1px solid var(--dsh-cl-control-border);box-shadow:0 1px 8px var(--dsh-cl-control-shadow);}" +
 				"." + TOOLBAR + " [data-cl=\"expand\"]{margin-left:auto;}" +
+				// 排队消息条独立分层：宿主 [data-queue-dock] 默认用负下边距与上圆角贴附输入卡顶边；
+				// 卡外工具栏挂载在输入卡上方时，将排队条恢复为四角圆角与闭合底边线的独立面板，保持统一间距。
+				"[data-composer-seat]:has(." + TOOLBAR + ") [data-queue-dock],[data-queue-dock]:has(~ * ." + TOOLBAR + "){margin-bottom:0 !important;}" +
+				"[data-composer-seat]:has(." + TOOLBAR + ") [data-queue-dock]>div,[data-queue-dock]:has(~ * ." + TOOLBAR + ")>div{border-radius:var(--dsw-radius-lg,12px) !important;box-shadow:var(--dsw-elevation-panel,0 1px 8px rgba(0,0,0,.12));}" +
+				"[data-composer-seat]:has(." + TOOLBAR + ") [data-queue-dock]>div::after,[data-queue-dock]:has(~ * ." + TOOLBAR + ")>div::after{border-bottom:0.5px solid var(--dsw-alias-border-l1) !important;}" +
 				// 透明化：只隐藏文字「绘制」（-webkit-text-fill-color），color 属性保留
 				// ——caret 颜色、官方 hint ::after、chip 恢复全靠 color 不动。
 				// 提层：编辑器自身 z-index:1 画在 overlay（z:0）之上——caret/选区是编辑器
@@ -4353,6 +4358,7 @@ window.__ModuleLoader__.load({
 		exports._tokenizeViaDom = tokenizeViaDom;
 		exports._markCodeFonts = markCodeFonts;
 		exports._paraHasChip = paraHasChip;
+		exports._styleText = styleText;
 		return module.exports;
 	}
 });

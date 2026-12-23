@@ -730,5 +730,11 @@ t('已有零宽字符和组字占位同时存在', placeholder('n\u200bi\u200b',
 t('用户输入的零宽字符保留', placeholder('ni\u200b', 'ni\u200b'), -1);
 t('另有原文变化时不推测组字占位', placeholder('ni\u200ba', 'nid'), -1);
 
+// 排队消息条与卡外工具栏分层样式
+const cssText = mod._styleText();
+t('queue-dock: 工具栏存在时清除负下边距避免重叠', cssText.includes('[data-composer-seat]:has(.dsh-cl-toolbar) [data-queue-dock],[data-queue-dock]:has(~ * .dsh-cl-toolbar){margin-bottom:0 !important;}'), true);
+t('queue-dock: 工具栏存在时恢复排队条四角圆角与阴影', cssText.includes('[data-composer-seat]:has(.dsh-cl-toolbar) [data-queue-dock]>div,[data-queue-dock]:has(~ * .dsh-cl-toolbar)>div{border-radius:var(--dsw-radius-lg,12px) !important;'), true);
+t('queue-dock: 工具栏存在时闭合排队条底边线', cssText.includes('[data-composer-seat]:has(.dsh-cl-toolbar) [data-queue-dock]>div::after,[data-queue-dock]:has(~ * .dsh-cl-toolbar)>div::after{border-bottom:0.5px solid var(--dsw-alias-border-l1) !important;}'), true);
+
 console.log(`\n结果: ${pass} 通过 / ${fail} 失败`);
 process.exit(fail ? 1 : 0);
