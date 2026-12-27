@@ -10,7 +10,7 @@ const src = fs.readFileSync(path.join(__dirname, 'client.js'), 'utf8');
 let loaded = null;
 const sandbox = {
   window: { __ModuleLoader__: { load: (o) => { loaded = o; } } },
-  atob, btoa, TextDecoder,
+  atob, btoa, TextDecoder, URL,
   console,
 };
 vm.runInNewContext(src, sandbox, { filename: 'client.js' });
@@ -167,6 +167,21 @@ t('table 3 cols', decide('|a|b|c|', 7, 'Enter', M), { type: 'table-sep', insert:
 t('table next line already separator passthrough', decide('|a|b|\n|---|---|', 5, 'Enter', M), null);
 t('table mid line passthrough', decide('|列A|列B|', 4, 'Enter', M), null);
 t('single pipe not table', decide('|只有一个|', 6, 'Enter', M), null);
+const enterAtEnd = (text, mods = M) => decide(text, text.length, 'Enter', mods);
+for (const line of ['- 项', '> 引用', '|甲|乙|', '|甲|乙|\n|---|---|\n|一|二|', '```js']) {
+  for (const mods of [{ctrl:true}, {meta:true}, {alt:true}, {ctrl:true,shift:true}, {meta:true,shift:true}, {ctrl:true,meta:true}]) {
+    t('modified Enter ' + line + JSON.stringify(mods), enterAtEnd(line, mods), null);
+  }
+}
+for (const row of ['|---|---|', '| :-- | --: |', '|甲|乙|\n|---|---|\n|一|二|',
+                   '甲|乙\n:---|---:\n一|二\n|三|四|', '|A\\|B|', '|`x|y`|', '|a|b\\|']) {
+  t('no extra divider ' + row, enterAtEnd(row), null);
+}
+for (const row of ['|A\\|B|C|', '|`A|B`|C|', '|甲||', '||乙|', ' |A|B| ']) {
+  t('real two-column header ' + row, enterAtEnd(row)?.insert, '\n|---|---|\n');
+}
+t('aligned divider already present', decide('|A|B|\n:---|---:', 5, 'Enter', M), null);
+t('new table after blank', enterAtEnd('|A|B|\n|---|---|\n\n|C|D|')?.type, 'table-sep');
 
 // ===== 任务列表勾选样式（v0.2.10，渲染层）=====
 const ri = mod._renderInline;
@@ -204,6 +219,18 @@ t('cursor before mark passthrough', decide('- item', 1, 'Enter', M), null);
 t('no-space mark passthrough', decide('-item', 5, 'Enter', M), null);
 t('number without mark passthrough', decide('普通文字', 4, 'Enter', M), null);
 t('list continue mid-doc', decide('前文\n- 项\n后文', 6, 'Enter', M), { type: 'list', insert: '\n- ', cursor: 9 });
+for (const [text, prefix] of [['- [x] 甲', '- [ ] '], ['  + [X] 乙', '  + [ ] '], ['* [ ] 丙', '* [ ] '],
+                             ['9. [x] 甲', '10. [ ] '], ['  3) [ ] 乙', '  4) [ ] '], ['- [x]abc', '- '], ['- [x](a)', '- ']]) {
+  for (const shift of [false, true]) {
+    t('task continue ' + text + shift, enterAtEnd(text, {shift}),
+      {type:'list',insert:'\n' + prefix,cursor:text.length + 1 + prefix.length});
+  }
+}
+for (const line of ['- [ ] ', '  + [X]\t', '* [x]', '1) [ ]']) {
+  t('exit empty task ' + line, enterAtEnd('前文\n' + line), {type:'list-exit',rangeStart:3,rangeEnd:3+line.length,cursor:3});
+}
+t('task in open fence', enterAtEnd('```\n- [x] 甲'), null);
+t('task in closed fence', decide('```\n- [x] 甲\n```',11,'Enter',M), null);
 
 // ===== 引用自动续项 / 空项退出（与列表同款交互，两次 Shift+Enter 结束）=====
 t('quote continues', decide('> 引用一', 5, 'Enter', M), { type: 'list', insert: '\n> ', cursor: 8 });
@@ -360,10 +387,32 @@ t('wrap caret bold', wrap('abcdef', 2, 2, 'bold'), { insert: '****', cursorStart
 t('wrap caret italic', wrap('abcdef', 2, 2, 'italic'), { insert: '**', cursorStart: 3, cursorEnd: 3 });
 t('wrap caret empty doc', wrap('', 0, 0, 'bold'), { insert: '****', cursorStart: 2, cursorEnd: 2 });
 t('wrap sel keeps newline', wrap('ab\ncd', 1, 4, 'bold'), { insert: '**b\nc**', cursorStart: 1, cursorEnd: 8 });
-t('wrap sel with marks', wrap('甲乙**丙**丁', 2, 7, 'bold'), { insert: '****丙****', cursorStart: 2, cursorEnd: 11 });
+t('toggle whole marked selection', wrap('甲乙**丙**丁', 2, 7, 'bold'), { rangeStart: 2, rangeEnd: 7, insert: '丙', cursorStart: 2, cursorEnd: 3 });
+function formatted(value, selected, kind) {
+  const a = value.indexOf(selected), b = a + selected.length;
+  if (a < 0) throw new Error('selection missing');
+  const act = wrap(value, a, b, kind);
+  return value.slice(0, act.rangeStart ?? a) + act.insert + value.slice(act.rangeEnd ?? b);
+}
+for (const [kind, m] of [['bold', '**'], ['italic', '*'], ['code', '`'], ['code', '``'], ['bold','__'], ['italic','_']]) {
+  const raw = m + '中文🎉' + m;
+  for (const sel of [raw, '中文🎉']) t('unwrap ' + m + sel, formatted('前文\n' + raw + '。', sel, kind), '前文\n中文🎉。');
+}
+for (const selected of ['***甲***', '*甲*', '甲']) {
+  t('keep italic ' + selected, formatted('***甲***', selected, 'bold'), '*甲*');
+  t('keep bold ' + selected, formatted('***甲***', selected, 'italic'), '**甲**');
+}
+t('keep other inline marks', formatted('**甲 *乙* 丙**', '甲 *乙* 丙', 'bold'), '甲 *乙* 丙');
+t('remove inner only', formatted('**甲 *乙* 丙**', '乙', 'italic'), '**甲 乙 丙**');
+t('keep bold around code', formatted('**`甲`**', '甲', 'code'), '**甲**');
+t('do not pair separate spans', formatted('**甲**和**乙**', '**甲**和**乙**', 'bold'), '****甲**和**乙****');
+t('do not unwrap literal in code', formatted('`**甲**`', '甲', 'bold'), '`****甲****`');
+t('do not unwrap escaped markers', formatted('\\*甲*', '甲', 'italic'), '\\**甲**');
+t('do not unwrap in fence', formatted('```\n**甲**\n```', '甲', 'bold'), '```\n****甲****\n```');
+t('partial selection', formatted('**甲乙**', '甲', 'bold'), '****甲**乙**');
 t('wrap sel emoji', wrap('甲🎉乙', 1, 3, 'bold'), { insert: '**🎉**', cursorStart: 1, cursorEnd: 7 });
 t('wrap selStart null → 0', wrap('abcdef', null, 2, 'bold'), { insert: '**ab**', cursorStart: 0, cursorEnd: 6 });
-t('wrap unknown kind → null', wrap('abcdef', 0, 2, 'strike'), null);
+t('wrap strike', wrap('abcdef', 0, 2, 'strike'), {insert:'~~ab~~',cursorStart:0,cursorEnd:6});
 t('wrap list at line head', wrap('abc\ndef', 4, 4, 'list'), { insert: '- ', cursorStart: 6, cursorEnd: 6, at: 4 });
 t('wrap list already marked → null', wrap('abc\n- def', 5, 5, 'list'), null);
 t('wrap block mid lines', wrap('前文\nx=1\n后文', 3, 6, 'block'), { insert: '```\nx=1\n```', cursorStart: 7, cursorEnd: 10 });
@@ -681,6 +730,16 @@ t('attachments with plain and HTML payload go to DSH unchanged', pasteDecision({
 t('clipFiles: files array', mod._clipboardHasFiles({ files: [{}, {}], items: [] }), true);
 t('clipFiles: item kind file', mod._clipboardHasFiles({ files: [], items: [{ kind: 'file' }] }), true);
 t('clipFiles: none', mod._clipboardHasFiles({ files: [], items: [{ kind: 'string' }] }), false);
+{
+  const image = { type:"image/png", name:"image.png" };
+  const preview = (files, text="A\tB", html='<table style="mso-width-source:auto">') =>
+    mod._excelPreview({files}, text, html);
+  t("Excel 携带的预览图",preview([image]),true);
+  t("保留单独的图片",preview([image],"",""),false);
+  t("保留网页附带的图片",preview([image],"A\tB","<table>"),false);
+  t("保留普通文件",preview([{...image,name:"photo.png"}]),false);
+  t("保留多附件",preview([image,image]),false);
+}
 
 // 转换器：块结构
 t('conv: paragraph', conv(BODY([el('P', [tx('hello world')])])), 'hello world');
@@ -704,6 +763,12 @@ t('conv: blockquote', conv(BODY([el('BLOCKQUOTE', [el('P', [tx('引文')])])])),
 t('conv: fenced code with lang', conv(BODY([el('PRE', [el('CODE', [tx('const a=1')], { className: 'language-js' })])])), '```js\nconst a=1\n```');
 t('conv: fenced code no lang', conv(BODY([el('PRE', [el('CODE', [tx('裸块')])])])), '```\n裸块\n```');
 t('conv: table', conv(BODY([el('TABLE', [el('TR', [el('TH', [tx('A')]), el('TH', [tx('B')])]), el('TR', [el('TD', [tx('1')]), el('TD', [tx('2')])])])])), '| A | B |\n| --- | --- |\n| 1 | 2 |');
+for (const [input, result] of [['A|B', 'A\\|B'], ['A\\|B', 'A\\|B'], ['A|B|C', 'A\\|B\\|C'], ['', ' ']]) {
+  t('conv: table literal ' + input, conv(BODY([el('TABLE',[el('TR',[el('TD',[tx(input)]),el('TD',[tx('末')])])])])),
+    '| ' + result + ' | 末 |\n| --- | --- |');
+}
+t('conv: table inline code', conv(BODY([el('TABLE',[el('TR',[el('TD',[el('CODE',[tx('a|b')])]),el('TD',[])])])])),
+  '| `a|b` |   |\n| --- | --- |');
 t('conv: hr', conv(BODY([tx('上'), el('HR'), tx('下')])), '上\n\n---\n\n下');
 t('conv: div with inline kids', conv(BODY([el('DIV', [el('B', [tx('x')]), tx(' y')])])), '**x** y');
 t('conv: div as block container', conv(BODY([el('DIV', [el('P', [tx('一')]), el('P', [tx('二')])])])), '一\n\n二');
@@ -736,5 +801,220 @@ t('queue-dock: 工具栏存在时清除负下边距避免重叠', cssText.includ
 t('queue-dock: 工具栏存在时恢复排队条四角圆角与阴影', cssText.includes('[data-composer-seat]:has(.dsh-cl-toolbar) [data-queue-dock]>div,[data-queue-dock]:has(~ * .dsh-cl-toolbar)>div{border-radius:var(--dsw-radius-lg,12px) !important;'), true);
 t('queue-dock: 工具栏存在时闭合排队条底边线', cssText.includes('[data-composer-seat]:has(.dsh-cl-toolbar) [data-queue-dock]>div::after,[data-queue-dock]:has(~ * .dsh-cl-toolbar)>div::after{border-bottom:0.5px solid var(--dsw-alias-border-l1) !important;}'), true);
 
+// 0.7.0：仅在连续列表内操作，测试光标、子树、跨十进位、撤销的输入和保护边界。
+const list70 = (source, needle, op, length = 0) => {
+  const caret = source.indexOf(needle);
+  if (caret < 0) throw Error('missing list sample ' + needle);
+  return mod._listChange(source, caret, caret + length, op);
+};
+for (const [op, source, needle, after] of [
+  ['split','1. 甲乙\n2. 丙','乙','1. 甲\n2. 乙\n3. 丙'],
+  ['split','9) 甲乙\n10) 丙','乙','9) 甲\n10) 乙\n11) 丙'],
+  ['split','  * [x] 甲乙','乙','  * [x] 甲\n  * [ ] 乙'],
+  ['split','- [ ] 甲乙','乙','- [ ] 甲\n- [ ] 乙'],
+  ['split','- 甲乙\n  + 子\n- 丙','乙','- 甲\n  + 子\n- 乙\n- 丙'],
+  ['continue','7. 甲\n8. 乙\n\n4. 丙','\n8','7. 甲\n8. \n9. 乙\n\n4. 丙'],
+  ['continue','8. 甲\n9. \n10. 乙','\n10','8. 甲\n9. 乙'],
+  ['up','9. 甲\n10. 乙\n  3. A\n    - B\n11. 丙','乙','9. 乙\n  3. A\n    - B\n10. 甲\n11. 丙'],
+  ['down','8) 甲\n  * A\n9) 乙\n10) 丙','甲','8) 乙\n9) 甲\n  * A\n10) 丙'],
+  ['up','- 甲\n  + 子甲\n  + 子乙\n- 乙','子乙','- 甲\n  + 子乙\n  + 子甲\n- 乙'],
+  ['down','- 父\n  续行\n- 次','父','- 次\n- 父\n  续行'],
+  ['indent','9. 甲\n10. 乙\n  - 子\n11. 丙','乙','9. 甲\n  1. 乙\n    - 子\n10. 丙'],
+  ['indent','8. 甲\n  6. 子\n9. 乙','乙','8. 甲\n  6. 子\n  7. 乙'],
+  ['outdent','9. 甲\n  1. 乙\n    - 子\n10. 丙','乙','9. 甲\n10. 乙\n  - 子\n11. 丙'],
+  ['outdent','- 甲\n  - 子1\n  - 子2\n- 乙','子1','- 甲\n  - 子2\n- 子1\n- 乙'],
+  ['up','> 1. 不动\n9. 甲\n10. 乙\n```\n1. 例\n```','乙','> 1. 不动\n9. 乙\n10. 甲\n```\n1. 例\n```'],
+  ['split','1. 甲乙\n2. 丙\n4) 例','乙','1. 甲\n2. 乙\n3. 丙\n4) 例'],
+]) t('list70 ' + op + ' ' + source, list70(source,needle,op)?.text,after);
+for (const [op, source, needle] of [
+  ['up','1. 甲\n\n2. 乙','乙'], ['up','* 甲\n- 乙','乙'], ['up','1. 甲\n2) 乙','乙'],
+  ['down','5) 甲\n> 6) 乙','甲'], ['split','```js\n1. 甲乙\n```','乙'], ['split','~~~\n- 甲乙','乙'],
+  ['continue','1. 甲乙\n2. 丙','乙'], ['split','> 1. 甲乙','乙'], ['split','1. 甲乙','.'],
+  ['delete','1. 甲\n2. 乙','甲'], ['up','- - -','-'], ['outdent','- 甲','甲'],
+]) t('skip70 ' + op + source,list70(source,needle,op),null);
+t('whole selection delete',list70('9. 甲\n10. 乙\n11. 丙','10.', 'delete',6)?.text,'9. 甲\n10. 丙');
+t('partial delete left to DSH',list70('9. 甲\n10. 乙\n11. 丙','10.', 'delete',4),null);
+t('move two siblings',list70('- a\n- b\n- c\n- d','- b','up',7)?.text,'- b\n- c\n- a\n- d');
+t('ordered split caret after 10)',list70('9) 甲乙\n10) 丙','乙','split')?.start,9);
+for (const [kind, mark] of [['task','- [ ] '],['quote','> '],['heading','## '],['bullet','- '],['body','']]) {
+  const sample = '- 甲\n\n> **乙**\n## ' + CHIP;
+  const update = mod._paragraphChange(sample,0,sample.length,kind);
+  t('convert ' + kind,update.text,mark+'甲\n\n'+mark+'**乙**\n'+mark+CHIP);
+  t('convert selection ' + kind,update.end,update.text.length);
+  t('protected code ' + kind,mod._paragraphChange('前文\n```\nx\n```',0,7,kind),null);
+}
+t('paragraph numbering',mod._paragraphChange('甲\n乙\n丙',0,5,'numbered').text,'1. 甲\n2. 乙\n3. 丙');
+t('do not consume next row',mod._paragraphChange('甲\n乙',0,2,'quote').text,'> 甲\n乙');
+t('task check preserved',mod._paragraphChange('  * [X] 甲',0,9,'task').text,'  - [x] 甲');
+for (const fence of ['```','~~~~','````']) {
+  const source = '前文\n'+fence+'js\n  甲\n\n  乙\n'+fence+'\n后文';
+  t('body ' + fence,mod._codeAt(source,5)?.body,'  甲\n\n  乙');
+  t('language ' + fence,mod._codeChange(source,5,'language','python').text,source.replace('js','python'));
+  t('clear language ' + fence,mod._codeChange(source,5,'language','').text,source.replace('js',''));
+  t('unwrap ' + fence,mod._codeChange(source,5,'unfence').text,'前文\n  甲\n\n  乙\n后文');
+  t('reject bad lang ' + fence,mod._codeChange(source,5,'language','a\nb'),null);
+}
+t('unfinished code',mod._codeAt('```js\nx',5),null);
+t('code empty',mod._codeChange('```\n```',0,'unfence').text,'');
+for (const url of ['http://example.org','https://example.org/a(b)?c=1','https://例子.测试/文档']) {
+  t('valid url '+url,mod._linkPaste('看文档',1,3,url),'[文档]('+url+')');
+}
+for (const url of ['javascript:noop','file:///foo','data:text/plain,hi','https://','https://a b','https://example.org/a)','mailto:a@b','/a','https://host\nx']) {
+  t('invalid url '+url,mod._linkPaste('文档',0,2,url),null);
+}
+for (const [source,start,end] of [['文档',1,1],['[文档](https://a)',1,3],['`文字`',1,3],['```js\n文档\n```',6,8],['a'+CHIP,0,2],['甲\n乙',0,3]]) {
+  t('no autolink '+source,mod._linkPaste(source,start,end,'https://example.org'),null);
+}
+t('toggle strike',formatted('~~甲~~','甲','strike'),'甲');
+t('remove inline formatting',mod._clearChange('**甲**和~~乙~~',0,11).text,'甲和乙');
+t('clear inner only',mod._clearChange('甲***乙***丙',4,5).text,'甲乙丙');
+t('clear link',mod._clearChange('[链接](https://example.org)',1,3).text,'链接');
+t('copy literal inline code',mod._plainDraft('`**甲**`',true),'**甲**');
+t('copy visible',mod._plainDraft('## **标题**\n- [x] ~~任务~~\n\n> [链接](https://example.org)',true),'标题\n☑ 任务\n\n链接');
+t('copy code intact',mod._plainDraft('```js\n  **甲**\n```',true),'  **甲**');
+
+t('copy formatted table',mod._plainDraft('|**甲**|乙|\n|---|---|\n|a\\|b|`x`|',true),'甲\t乙\na|b\tx');
+t('copy literal reference label',mod._plainDraft('**'+CHIP+'**',true),CHIP);
+t('escaped star remains literal',mod._plainDraft('\\*甲\\*',false),'\\*甲\\*');
+t('no url across fence',mod._linkPaste('```js\nx\n```',3,5,'https://example.org'),null);
+t('no missing host',mod._linkPaste('甲',0,1,'https:///test'),null);
+t('code body Windows',mod._codeAt('```js\r\n  x\r\n  y\r\n```\r\n尾',5).body,'  x\r\n  y');
+t('unwrap Windows',mod._codeChange('```js\r\n  x\r\n  y\r\n```\r\n尾',5,'unfence').text,'  x\r\n  y\r\n尾');
+
+const {materialStats,materialLimits,materialCandidate,materialFormats,materialFormat,materialTable,rebaseMaterials}=mod._materials;
+const limits=materialLimits();
+const qualifies=(plain,extra={},gesture=false,threshold=limits)=>materialCandidate({plain,...extra},gesture,threshold);
+t('含 emoji 和 Windows 换行',materialStats('😀中\r\n乙\n'),{lines:3,chars:5,first:'😀中'});
+t('小于折叠行数',qualifies('行\n'.repeat(98)+'行'),false);
+t('折叠行数边界',qualifies('行\n'.repeat(99)+'行'),true);
+t('折叠字符数边界',qualifies('甲'.repeat(5000)),true);
+t('代理对不算两个字符',qualifies('😀'.repeat(2500)),false);
+t('自定行数',qualifies('甲\n乙',{},false,materialLimits({foldLines:2})),true);
+t('自定字数',qualifies('甲乙',{},false,materialLimits({foldChars:2})),true);
+t('错误的设置回退',materialLimits({foldLines:0,foldChars:-1}),limits);
+const longText='甲乙'.repeat(3000);
+t('无格式粘贴',qualifies(longText,{},true),false);
+t('关闭自动折叠',qualifies(longText,{},false,materialLimits({autoFold:false})),false);
+t('附件不接管',qualifies(longText,{hasFiles:true}),false);
+t('原生引用不接管',qualifies(longText,{html:'<span data-composer-chip="x">x</span>'}),false);
+t('投影占位不折叠',qualifies(longText+CHIP),false);
+t('空白不收起',qualifies('\n'.repeat(110)),false);
+t('纯文本只保留原文',materialFormats('甲\n乙',''),{raw:'甲\n乙'});
+t('直接使用 Markdown',materialFormats('**甲**','').markdown,'**甲**');
+t('引用保留空行',materialFormat({raw:'甲\r\n\r\n乙'},'quote'),'> 甲\n>\n> 乙');
+t('原文完全相同',materialFormat({raw:'甲\r\n乙'},'raw'),'甲\r\n乙');
+t('包含围栏时使用更长围栏',materialFormat({raw:'甲\n```\n乙'},'code'),'````\n甲\n```\n乙\n````');
+t('表格转义竖线',materialTable('甲\t乙\r\n1\t2|3\r\n'),'| 甲 | 乙 |\n| --- | --- |\n| 1 | 2\\|3 |');
+t('不猜缺列',materialTable('甲\t乙\n1'),null);
+t('不猜 CSV',materialTable('甲,乙\n1,2'),null);
+t('电子表格识别引号',materialTable('甲\t乙\n1\t"2"'),'| 甲 | 乙 |\n| --- | --- |\n| 1 | 2 |');
+{
+  const {tableAt,tableChange,parseSheet,sheetText,sheetMarkdown,tableValues,sheetPaste}=mod._tables;
+  const src='开头\n| 甲 | 乙 |\n| :--- | ---: |\n| 001 | 二 |\n| 三 |  |\n结尾';
+  const at=s=>src.indexOf(s);
+  const edit=(action,s='001')=>tableChange(src,at(s),action);
+  t('表头前退出',edit('prev','甲'),{exit:true,start:2});
+  t('表头格内 Tab',edit('next','甲').start,at('乙'));
+  t('跳过分隔行',edit('next','乙').start,at('001'));
+  t('反向跨行',edit('prev','001').start,at('乙'));
+  t('末格空白定位',edit('next','三').start,at('  |')+1);
+  const added=edit('next','  |');
+  t('末格增行',added.text,src.replace('\n结尾','\n|  |  |\n结尾'));
+  t('末格增行进首格',added.start,added.text.indexOf('|  |  |')+2);
+  t('空白行上方插入',edit('above').text,src.replace('| 001','|  |  |\n| 001'));
+  t('表头下插入',edit('below','甲').text,edit('above').text);
+  t('不能删除表头',edit('deleteRow','甲'),null);
+  t('表头上不插行',edit('above','甲'),null);
+  t('删除数据行',edit('deleteRow').text,src.replace('| 001 | 二 |\n',''));
+  t('删除末列',edit('deleteCol','二').text,'开头\n| 甲 |\n| :--- |\n| 001 |\n| 三 |\n结尾');
+  t('最后一列受保护',tableChange('| A |\n| --- |',2,'deleteCol'),null);
+  t('左侧插入列',edit('before').text,'开头\n|  | 甲 | 乙 |\n| --- | :--- | ---: |\n|  | 001 | 二 |\n|  | 三 |  |\n结尾');
+  t('右侧插入列',edit('after').text,edit('before','二').text);
+  for(const [key,syntax] of [['left',':---'],['center',':---:'],['right','---:']]){
+    const result=edit(key,'二');
+    t(key+' 分隔行',result.text,src.replace('---:',syntax));
+    t(key+' 对齐回读',tableAt(result.text,result.start).alignments[1],key);
+  }
+  t('代码围栏内不换格',tableAt('~~~\n'+src+'\n~~~',at('001')+4),null);
+  t('普通竖线不换格',tableAt('甲|乙\n丙|丁',1),null);
+  t('表格外不换格',tableAt(src,0),null);
+  t('列数不齐报行号',tableAt(src.replace('| 001 | 二 |','| 001 |'),at('甲')).invalid,4);
+  t('省略两侧竖线',tableChange('a|b\n---|---\nx|y',2,'next').start,12);
+  const win=src.replace(/\n/g,'\r\n');
+  t('保留 Windows 换行',tableChange(win,win.indexOf('001'),'above').text,edit('above').text.replace(/\n/g,'\r\n'));
+  t('行内代码和转义竖线',tableAt('| a | b |\n| --- | --- |\n| a\\|b | \x60a|b\x60 |',2).rows[1].length,2);
+  const rows=[['编号','名称','备注','价格'],['001',' 中 文 ','甲|乙\n"换行"',''],['002','','\\abc\tdef','0.00'],['003','<br>&#32;','*字*','000']];
+  t('Excel 剪贴板往返',parseSheet(sheetText(rows)),rows);
+  const md=sheetMarkdown(rows);
+  t('Markdown 数据往返',tableValues(tableAt(md,2)),rows);
+  t('不接受引号未闭合',parseSheet('甲\t乙\n1\t"2'),null);
+  t('不接受引号后接文字',parseSheet('甲\t乙\n1\t"2"3'),null);
+  t('不吞最后一空列',parseSheet('甲\t乙\r\n1\t\r\n'),[['甲','乙'],['1','']]);
+  t('引号内制表符',parseSheet('甲\t乙\n1\t"二\t三"'),[['甲','乙'],['1','二\t三']]);
+  t('保留首尾空格和空单元格',parseSheet(' 甲 \t\t乙'),[[' 甲 ','','乙']]);
+  t('差异提示含坐标',sheetPaste(sheetText(rows),'').warning.includes('第 2 行第 2 列'),true);
+  t('拒绝引用占位符',sheetPaste('甲\t乙\n1\t\uFFFC',''),null);
+}
+// 0.10.0 和 1.0.0 使用相同的原文偏移，所有检查均可离线执行。
+{
+  const {draftOutline,findInDraft,replaceDraftHits,inspectDraft,quoteHistory,useHostKey,writingDefaults}=mod._writing;
+  const md="# 一级\r\n## 重名\r\n~~~js\r\n# 隐藏\r\n~~~\r\n### 细节\r\n正 文\r\n## 重名\r\n末尾";
+  const headings=draftOutline(md);
+  t('大纲不包含代码注释',headings.map(h=>h.title),['一级','重名','细节','重名']);
+  t('标题层级',headings.map(h=>h.level),[1,2,3,2]);
+  t('同名标题起点',headings[3].at,md.lastIndexOf("重名"));
+  t('章节包括子标题但不包括同级标题',headings[1].end,headings[3].start);
+  t('末章范围',md.slice(headings[3].body,headings[3].end),'末尾');
+  t('未闭合围栏中不识别标题',draftOutline("~~~\n# 注释"),[]);
+  t('无标题的草稿',draftOutline("普通\n> # 引用"),[]);
+  const s="甲"+CHIP+"甲甲";
+  t('匹配引用两侧',findInDraft(s,'甲'),[0,2,3]);
+  t('匹配不能跨原生引用',findInDraft(s,'甲'+CHIP+'甲'),[]);
+  t('空查询',findInDraft(s,''),[]);
+  t('不重叠',findInDraft('aaaa','aa'),[0,2]);
+  t('按文字匹配',findInDraft('.*.*','.*'),[0,2]);
+  t('空替换',replaceDraftHits(s,[0,2,3],"甲","").text,CHIP);
+  t('不解释替换正则',replaceDraftHits(s,[0,2],"甲","$1").text,"$1"+CHIP+"$1甲");
+  t('拒绝扩大到引用',replaceDraftHits(s,[0],"甲"+CHIP,"乙"),null);
+  t('拒绝伪造引用',replaceDraftHits(s,[0],"甲",CHIP),null);
+  t('过期范围不改稿',replaceDraftHits(s,[1],"甲","乙"),null);
+  for (const key of ['Enter','Tab']) {
+    t('默认保留原有 '+key,useHostKey(key,writingDefaults),false);
+    t('移交宿主 '+key,useHostKey(key,{nativeEnter:true,nativeTab:true}),true);
+  }
+  const types=text=>inspectDraft(text).map(i=>i.kind);
+  t('识别未闭合围栏',types('~~~js\n{{样例}}\n~~'),['fence']);
+  t('围栏内不检查',types('~~~\n{{示例}}\n~~~'),[]);
+  t('行内代码中不检查',types('\x60{{示例}}\x60 与 \x60\x60{{跳过}}\x60\x60'),[]);
+  t('仅检查约定占位符',types('[标题] {{日期}} [待填写]'),['placeholder','placeholder']);
+  t('列数不符含真实行号',inspectDraft('标题\n| A | B |\n| --- | --- |\n| C |').map(i=>[i.kind,i.line]),[['columns',4]]);
+  t('分隔行列数不符',types('A|B\n|---|\n1|2'),['columns']);
+  t('表格正确跳过转义字符',types('A|B\n---|---\n1\\|2|3'),[]);
+  t('普通邮箱及路径',types('a@example.org @人 C:/文档 @平台 '+CHIP),[]);
+  const long='长段落'.repeat(40);
+  t('完全重复提示一次',types(long+'\n\n'+long),['repeat']);
+  t('部分重复不提示',types(long+'\n\n'+long+'。'),[]);
+  t('短句不提示',types('强调\n\n强调'),[]);
+  t('不同草稿不比较',types(long),[]);
+  const refs=[{start:1,target:'旧文件'}];
+  t('原生引用初次检查正常',inspectDraft(s,refs),[]);
+  t('核对原生记录',inspectDraft(s,[{start:1,target:'新文件'}],refs)[0]?.kind,'reference');
+  t('仅信任原生记录',inspectDraft('甲@乙',[{start:1,invalid:true}]),[]);
+  t('宿主确认不可用',inspectDraft(s,[{start:1,invalid:true}])[0]?.line,1);
+  t('历史引用不覆盖正文',quoteHistory('前后',1,"第一段\n\n第二段").text,'前\n> 第一段\n>\n> 第二段\n后');
+  t('历史引用不伪造节点',quoteHistory('甲',0,CHIP),null);
+  t('拒绝空历史',quoteHistory('甲',1,''),null);
+  t('不覆盖已有原生引用',quoteHistory(s,1,"甲").text,"甲\n> 甲\n"+CHIP+"甲甲");
+}
+
+const twin=[{id:1,start:1,end:3},{id:2,start:3,end:5}];
+const shift=(text,selection)=>rebaseMaterials(twin,'前甲乙甲乙后',text,selection);
+t('删除相同的第一段',shift('前甲乙后',{start:1,end:3}),[{id:2,start:1,end:3}]);
+t('删除相同的第二段',shift('前甲乙后',{start:3,end:5}),[twin[0]]);
+t('两段之间插入',shift('前甲乙甲甲乙后',{start:3,end:3}),[twin[0],{id:2,start:4,end:6}]);
+t('前面插字',shift('前面甲乙甲乙后'),[{id:1,start:2,end:4},{id:2,start:4,end:6}]);
+t('后面插字',shift('前甲乙甲乙后面'),twin);
+t('跨区剪切退出折叠',shift('前甲乙后',{start:2,end:4}),[]);
+t('内部改动返回普通正文',shift('前甲乙甲新乙后'),[twin[0]]);
 console.log(`\n结果: ${pass} 通过 / ${fail} 失败`);
 process.exit(fail ? 1 : 0);

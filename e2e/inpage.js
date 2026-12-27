@@ -46,7 +46,17 @@
 	}
 
 	// null: no modal, empty string: a modal without an allowlisted exit.
+	// 3.4.6 的升级向导是普通 div，可能在工作区切换后才出现。
+	// 仅允许点右上角的关闭按钮，不选“不再提示”、试算或开始整理。
+	function closeUpgradeWizard() {
+		const close = document.querySelector("button[data-dam-wizard-close]");
+		if (!close || !isVisible(close) || close.disabled || !/^(关闭|close)$/i.test(close.getAttribute("aria-label"))) return false;
+		close.click();
+		return true;
+	}
+
 	function dismissSafeDialog() {
+		if (closeUpgradeWizard()) return "关闭升级向导";
 		var dialogs = [...document.querySelectorAll('dialog[open], [role="dialog"][aria-modal="true"], [role="alertdialog"][aria-modal="true"]')].filter(isVisible);
 		var dialog = dialogs[dialogs.length - 1];
 		if (!dialog) return null;
@@ -538,6 +548,23 @@
 			var ovEl = document.querySelector(OV_SEL);
 			var hits = ovEl ? ovEl.querySelectorAll(o.selector).length : 0;
 			if (hits < 1) return { ok: false, got: "0 hits for " + o.selector };
+		} else if (o.type === "expectEnterPass") {
+			// 在卡片捕获层之后、编辑器收到按键之前截住合成事件，绝不交给真实发送入口。
+			for (const mods of [{ctrlKey:true}, {metaKey:true}, {altKey:true},
+				{ctrlKey:true, shiftKey:true}, {metaKey:true, shiftKey:true}, {ctrlKey:true, metaKey:true}]) {
+				const event = new KeyboardEvent("keydown", { key:"Enter", code:"Enter", bubbles:true, cancelable:true, ...mods });
+				let passed = false;
+				const intercept = (e) => {
+					if (e !== event) return;
+					passed = !e.defaultPrevented;
+					e.preventDefault();
+					e.stopImmediatePropagation();
+				};
+				input.addEventListener("keydown", intercept, true);
+				try { input.dispatchEvent(event); }
+				finally { input.removeEventListener("keydown", intercept, true); }
+				if (!passed) return { ok:false, got:"插件拦截了 Enter " + JSON.stringify(mods) };
+			}
 		} else if (o.type === "expectSrc") {
 			var srcNow = indProject(buildIndAnchors(input));
 			if (srcNow !== String(o.expect == null ? "" : o.expect)) {
@@ -882,6 +909,38 @@
 			var hits2 = host.querySelectorAll(o.selector).length;
 			if (hits2 < (o.min || 1)) return { ok: false, got: o.selector + " 命中 " + hits2 + " < " + (o.min || 1)
 				+ (window.__e2eLastClick ? " | lastClick=" + JSON.stringify(window.__e2eLastClick) : "") };
+		} else if (o.type === "checkActionsLayout") {
+			// 只在隔离浏览器插入一行排队条占位，严禁为了检查布局发送消息。
+			const bar = document.querySelector(".dsh-cl-toolbar");
+			if (!bar || !ci.card.querySelector("img")) return { ok:false, got:"需要工具栏和测试附件" };
+			const dock = document.createElement("div");
+			dock.dataset.queueDock = "";
+			dock.style.cssText = "flex:none;height:32px;width:100%;";
+			bar.before(dock);
+			try {
+				bar.querySelector('[data-cl="more"]').click();
+				await new Promise(resolve => setTimeout(resolve, 100));
+				const panel = bar.querySelector(".dsh-cl-actions")?.getBoundingClientRect();
+				const top = Math.min(dock.getBoundingClientRect().top,bar.getBoundingClientRect().top,
+					ci.card.getBoundingClientRect().top);
+				if (!panel || panel.bottom > top + 1 || panel.top < 0 || panel.left < 0 || panel.right > innerWidth) {
+					return { ok:false, got:"菜单越界或遮住了排队条、工具栏或附件" };
+				}
+			} finally {
+				if (bar.querySelector(".dsh-cl-actions")) bar.querySelector('[data-cl="more"]').click();
+				dock.remove();
+			}
+		} else if (o.type === "editMenu") {
+			const choice = document.querySelector(".dsh-cl-actions " + o.selector);
+			if (!choice || choice.disabled || !choice.getClientRects().length) return { ok:false, got:"操作不可用 " + o.selector };
+			if (o.language != null) {
+				choice.value = o.language;
+				choice.dispatchEvent(new Event("change", { bubbles:true }));
+			} else choice.click();
+			await new Promise(resolve => setTimeout(resolve, 160));
+		} else if (o.type === "folded") {
+			const pre = document.querySelector(".dsh-cl-reading-code pre");
+			if (!pre || (pre.getClientRects().length === 0) !== o.value) return { ok:false, got:"代码折叠状态不符" };
 		} else if (o.type === "clickBtn") {
 			// 点击工具栏/浮动条按钮（如 [data-cl="floatbar"] 开关）——document 级查找
 			var btn = document.querySelector(o.selector);
@@ -1357,6 +1416,7 @@
 		configureBrowser: configureBrowser,
 		browserIsolationReady: browserIsolationReady,
 		dismissSafeDialog: dismissSafeDialog,
+		closeUpgradeWizard: closeUpgradeWizard,
 		enterTestWorkspace: enterTestWorkspace,
 		draftStatus: draftStatus,
 		draftCheckpoint: draftCheckpoint,

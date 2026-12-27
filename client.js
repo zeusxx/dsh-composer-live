@@ -99,7 +99,7 @@ window.__ModuleLoader__.load({
 		 * active 态由各自点击逻辑管理，混进 marks 轮转会被误清；v0.4.2 顺手修复
 		 * 「工具栏复用后展开键 active 被清」的既有小 bug——复用路径把全部 data-cl
 		 * 收进 __dshClBtns，旧实现遍历时无差别 toggle）。 */
-		const FMT_KEYS = ["bold", "italic", "code", "link", "list", "block"];
+		const FMT_KEYS = ["bold", "italic", "code", "strike", "link", "list", "block"];
 		//#endregion
 
 		//#region dsh-composer-live: 安全工具
@@ -872,6 +872,46 @@ window.__ModuleLoader__.load({
 			return (kept.length ? kept.join(", ") + ", " : "") + ui;
 		}
 
+		// 只解开同一段完整格式，不能把相邻两段的首尾标记误配成一对。
+		function unwrapSelection(value, start, end, kind) {
+			const tag = { bold: "strong", italic: "em", code: "code", strike: "del" }[kind];
+			if (!tag || start === end || isCursorInCodeBlock(value, start)) return null;
+			const base = value.slice(0, start).lastIndexOf("\n") + 1;
+			const nl = value.indexOf("\n", end);
+			const text = value.slice(base, nl < 0 ? value.length : nl);
+			const tokens = readingInlineTokens(text, true);
+			const marks = readingEmphasis(text, tokens);
+			const spans = new Map();
+			for (const [at, m] of marks) {
+				if (m.tag) spans.set(base + at, { tag: m.tag, length: m.length, end: base + m.end });
+			}
+			for (const token of tokens) {
+				if (token.type === "code") spans.set(base + token.start, {
+					tag: "code", length: token.contentStart - token.start, end: base + token.end,
+				});
+			}
+			// 选中 ***正文***、*正文* 或仅正文时，都能单独去除同范围的某一层。
+			const parents = new Map();
+			for (const [at, layer] of spans) parents.set(at + layer.length, at);
+			let left = start, right = end;
+			while (parents.has(left)) {
+				const at = parents.get(left), layer = spans.get(at);
+				if (layer.end - layer.length !== right) break;
+				left = at;
+				right = layer.end;
+			}
+			while (spans.get(left)?.end === right) {
+				const layer = spans.get(left);
+				if (layer.tag === tag) {
+					const insert = value.slice(left + layer.length, right - layer.length);
+					return { rangeStart: left, rangeEnd: right, insert, cursorStart: left, cursorEnd: left + insert.length };
+				}
+				left += layer.length;
+				right -= layer.length;
+			}
+			return null;
+		}
+
 		function decideWrapAction(value, selStart, selEnd, kind) {
 			const s = selStart == null ? 0 : selStart;
 			const e = selEnd == null ? s : selEnd;
@@ -879,6 +919,7 @@ window.__ModuleLoader__.load({
 			const pairs = {
 				bold: ["**", "**"],
 				italic: ["*", "*"],
+				strike: ["~~", "~~"],
 				code: ["`", "`"],
 				link: ["[", "](url)"],
 				list: null,
@@ -899,6 +940,8 @@ window.__ModuleLoader__.load({
 			}
 			const pair = pairs[kind];
 			if (!pair) return null;
+			const unwrap = sel && unwrapSelection(String(value), s, e, kind);
+			if (unwrap) return unwrap;
 			const insert = pair[0] + sel + pair[1];
 			if (!sel) {
 				const c = s + pair[0].length;
@@ -908,6 +951,7 @@ window.__ModuleLoader__.load({
 		}
 
 		const LIST_RE = /^(\s*)([-*+]|(\d{1,9})([.)]))(\s+)/;
+		const TASK_RE = /^\[([ xX])\](?:[ \t]+|$)/;
 		/** 引用行前缀（缩进 + > + 可选空白；`>text` 无空格也认——CommonMark 语义）。 */
 		const QUOTE_RE = /^(\s*)(>)(\s*)/;
 
@@ -920,8 +964,266 @@ window.__ModuleLoader__.load({
 			return "`".repeat(length);
 		}
 
-		function decideKeyAction(value, pos, key, mods) {
+		// 结构化编辑的偏移与 DSH 一致。行末的换行符归前一行，选到下一行开头不改变下一行。
+		function lineSpan(text, start, end) {
+			const at = pos => text.slice(0, pos).split("\n").length - 1;
+			return [at(start), at(end > start && text[end - 1] === "\n" ? end - 1 : end)];
+		}
+
+		function rowOffset(lines, i) {
+			return i ? lines.slice(0, i).join("\n").length + 1 : 0;
+		}
+
+		function listRow(line) {
+			const m = LIST_RE.exec(line);
+			if (!m || readingBlockKind(line) === "rule") return null;
+			const task = TASK_RE.exec(line.slice(m[0].length));
+			return { indent:m[1], kind:m[4] || m[2], num:m[3] && Number(m[3]),
+				width:m[0].length + (task?.[0].length || 0), task:!!task };
+		}
+
+		// 一段连续列表。父项持有其后更深的子项和缩进正文，空行、引用、代码块隔开两组。
+		function listGroup(lines, first, last) {
+			const mark = listRow(lines[first]);
+			if (!mark || codeBlockAtLine(lines, first)) return null;
+			const level = mark.indent.length;
+			const deeper = line => line.trim() && line.match(/^[ \t]*/)[0].length > level && !parseFenceLine(line);
+			const peer = line => {
+				const row = listRow(line);
+				return row && row.indent.length === level && row.kind === mark.kind;
+			};
+			let start = first;
+			while (start > 0) {
+				let i = start - 1;
+				while (i >= 0 && deeper(lines[i])) i--;
+				if (i < 0 || !peer(lines[i])) break;
+				start = i;
+			}
+			const items = [];
+			let end = start;
+			while (end < lines.length && peer(lines[end])) {
+				const from = end++;
+				while (end < lines.length && deeper(lines[end])) end++;
+				items.push({ from, lines:lines.slice(from, end) });
+			}
+			if (last >= end || codeBlockAtLine(lines, last)) return null;
+			const a = items.findIndex(item => item.from === first);
+			if (a < 0) return null;
+			let b = a + 1;
+			while (b < items.length && items[b].from <= last) b++;
+			return { start, end, items, a, b, mark, initial:listRow(lines[start]).num };
+		}
+
+		function renumber(items, number) {
+			if (number == null) return;
+			for (const item of items) {
+				item.lines[0] = item.lines[0].replace(/^([ \t]*)\d+/, (_, indent) => indent + number++);
+			}
+		}
+
+		function listChange(text, start, end, action) {
+			const lines = text.split("\n");
+			const [first, last] = lineSpan(text, start, end);
+			const group = listGroup(lines, first, last);
+			if (!group) return null;
+			const { items, a, b, mark, initial } = group;
+			let target = items[a];
+			let offset = start - rowOffset(lines, first) - mark.width;
+			const picked = items.slice(a, b);
+			let select = start !== end;
+			if (action === "split" || action === "continue") {
+				if (select || offset < 0) return null;
+				const line = lines[first], pos = mark.width + offset;
+				if (action === "continue" && pos !== line.length) return null;
+				if (pos === line.length && b === items.length && target.lines.length === 1) return null; // 沿用行尾续项或退出
+				if (!line.slice(mark.width).trim()) {
+					if (target.lines.length > 1) return null;
+					items.splice(a, 1);
+					target = items[a];
+				} else {
+					const symbol = mark.num == null ? mark.kind : mark.num + 1 + mark.kind;
+					const prefix = mark.indent + symbol + " " + (mark.task ? "[ ] " : "");
+					target.lines[0] = line.slice(0, pos);
+					target = { lines:[prefix + line.slice(pos)] };
+					items.splice(a + 1, 0, target);
+				}
+				offset = 0;
+			} else if (action === "delete") {
+				if (!select && lines[first].slice(mark.width).trim()) return null;
+				if (select && (start !== rowOffset(lines, first) ||
+					end < rowOffset(lines, last) + lines[last].length ||
+					last !== items[b - 1].from + items[b - 1].lines.length - 1)) return null;
+				if (!select && target.lines.length > 1) return null;
+				items.splice(a, b - a);
+				target = items[a];
+				select = false;
+				offset = 0;
+			} else if (action === "up" || action === "down") {
+				if (action === "up" ? a === 0 : b === items.length) return null;
+				items.splice(a, b - a);
+				items.splice(action === "up" ? a - 1 : a + 1, 0, ...picked);
+			} else if (action === "indent" || action === "outdent") {
+				const add = action === "indent";
+				if (add && !a || !add && !mark.indent) return null;
+				const parent = !add && group.start > 0 ? listRow(lines[group.start - 1]) : null;
+				const reduced = parent && parent.indent.length < mark.indent.length
+					? parent.indent.length : Math.max(0, mark.indent.length - 2);
+				const delta = mark.indent.length - reduced;
+				for (const item of picked) item.lines = item.lines.map(line => add ? "  " + line : line.slice(delta));
+				items.splice(a, b - a);
+				renumber(items, initial);
+				if (add) {
+					const before = items[a - 1].lines;
+					const peers = before.slice(1).map(listRow).filter(m => m && m.kind === mark.kind && m.indent.length === mark.indent.length + 2);
+					if (mark.num != null) renumber(picked, peers.length ? peers[0].num + peers.length : 1);
+					items.splice(a, 0, ...picked);
+				} else {
+					// 提升后置于父项的最后一个子项之后，避免未选中的弟妹被挂到它下面。
+					items.push(...picked);
+				}
+			} else return null;
+			if (action !== "indent" && action !== "outdent") renumber(items, initial);
+			const at = target ? items.indexOf(target) : items.length;
+			const index = group.start + items.slice(0, at).reduce((n, item) => n + item.lines.length, 0);
+			lines.splice(group.start, group.end - group.start, ...items.flatMap(item => item.lines));
+			if (action === "outdent" && mark.num != null) {
+				const outer = listGroup(lines, index, index);
+				if (outer) {
+					renumber(outer.items, outer.start === index && outer.items.length > picked.length
+						? listRow(outer.items[picked.length].lines[0]).num : outer.initial);
+					for (const item of outer.items) lines[item.from] = item.lines[0];
+				}
+			}
+			const result = lines.join("\n");
+			const base = Math.min(result.length, rowOffset(lines, index));
+			if (!target) return { text:result, start:base, end:base };
+			const pos = base + Math.max(0, listRow(lines[index]).width + offset);
+			return select ? { text:result, start:base, end:base + picked.flatMap(item => item.lines).join("\n").length }
+				: { text:result, start:pos, end:pos };
+		}
+
+		const paragraphMarks = { bullet:"- ", numbered:"1. ", task:"- [ ] ", quote:"> ", heading:"## ", body:"" };
+
+		function paragraphChange(text, start, end, action) {
+			if (!Object.hasOwn(paragraphMarks, action)) return null;
+			const lines = text.split("\n");
+			const [first, last] = lineSpan(text, start, end);
+			if (scanCodeBlocks(lines).some(block => block.start <= last && (block.end ?? Infinity) >= first)) return null;
+			let count = 1, adjustment = 0;
+			for (let i = first; i <= last; i++) {
+				const original = lines[i];
+				if (!original.trim() && (first !== last || action === "body")) continue;
+				const indent = original.match(/^[ \t]*/)[0];
+				const list = listRow(original);
+				const content = list ? original.slice(list.width)
+					: original.slice(indent.length).replace(/^(?:#{1,6}(?:[ \t]+|$)|>[ \t]?)/, "");
+				let prefix = paragraphMarks[action];
+				if (action === "numbered") prefix = count++ + ". ";
+				if (action === "task" && list?.task && /^\s*(?:[-+*]|\d+[.)])\s+\[[xX]\]/.test(original)) prefix = "- [x] ";
+				lines[i] = indent + prefix + content;
+				if (first === i) adjustment = lines[i].length - original.length;
+			}
+			if (start === end) {
+				const pos = Math.max(rowOffset(lines, first), start + adjustment);
+				return { text:lines.join("\n"), start:pos, end:pos };
+			}
+			return { text:lines.join("\n"), start:rowOffset(lines, first), end:rowOffset(lines, last) + lines[last].length };
+		}
+
+		// 仅去掉解析器认出的成对标记。行内代码中的星号、下划线等保留为字面文字。
+		function plainInline(line, visible = false) {
+			const tokens = readingInlineTokens(line, true);
+			const spans = readingEmphasis(line, tokens);
+			let result = "";
+			let last = 0;
+			for (const t of tokens) {
+				if (!visible && t.start > last) result += line.slice(last, t.start);
+				last = t.end;
+				if (t.type === "link") result += plainInline(t.label, visible);
+				else if (t.type === "code") result += line.slice(t.contentStart, t.contentEnd);
+				else if (t.type === "delimiter") {
+					for (let i = t.start; i < t.end;) {
+						if (spans.has(i)) i += spans.get(i).length;
+						else result += line[i++];
+					}
+				} else result += line.slice(t.start, t.end);
+			}
+			return result;
+		}
+
+		function plainDraft(text, visible) {
+			const lines = text.split("\n"), output = [];
+			const rows = visible && text.includes("|") ? lines.map(text => ({text, start:0})) : null;
+			let fence;
+			for (let i = 0; i < lines.length; i++) {
+				let line = lines[i];
+				if (!fence && rows && readingTableHead(rows, i)) {
+					const cells = row => row.map(cell => decodeCell(plainInline(cell.text, true))).join("\t");
+					output.push(cells(readingTableCells(rows[i++])));
+					while (rows[i + 1] && readingTableCells(rows[i + 1])) output.push(cells(readingTableCells(rows[++i])));
+					continue;
+				}
+				const m = parseFenceLine(line);
+				if (fence) {
+					if (isClosingFence(fence, m)) { fence = null; if (!visible) output.push(line); }
+					else output.push(line);
+				} else if (m) {
+					fence = m;
+					if (!visible) output.push(line);
+				} else {
+					if (visible) {
+						line = line.replace(/^([ \t]*)(?:#{1,6}[ \t]+|> ?)/, "$1")
+							.replace(/^([ \t]*)[-+*][ \t]+\[([ xX])\][ \t]*/, (_, indent, mark) => indent + (mark === " " ? "☐ " : "☑ "))
+							.replace(/^([ \t]*)[-+*][ \t]+/,"$1• ");
+					}
+					output.push(plainInline(line, visible));
+				}
+			}
+			return output.join("\n");
+		}
+
+		function codeAt(text, pos) {
+			const lines = text.split("\n");
+			const block = codeBlockAtLine(lines, lineSpan(text, pos, pos)[0]);
+			if (!block || block.end == null) return null;
+			const start = rowOffset(lines, block.start);
+			const end = rowOffset(lines, block.end) + lines[block.end].replace(/\r$/, "").length;
+			const body = lines.slice(block.start + 1, block.end).join("\n").replace(/\r$/, "");
+			return { start, end, body, lang:block.fence.lang, lines:block.end - block.start - 1,
+				langStart:start + block.fence.indent.length + block.fence.marker.length };
+		}
+
+		function replaceSpan(text, start, end, value) {
+			const pos = start + value.length;
+			return { text:text.slice(0, start) + value + text.slice(end), start:pos, end:pos };
+		}
+
+		function codeChange(text, pos, action, lang = "") {
+			const code = codeAt(text, pos);
+			if (!code) return null;
+			if (action === "unfence") return replaceSpan(text, code.start, code.end, code.body);
+			if (action !== "language" || !/^[\w+#./-]{0,40}$/.test(lang)) return null;
+			return replaceSpan(text, code.langStart, code.langStart + code.lang.length, lang);
+		}
+
+		function linkPaste(text, start, end, address) {
+			if (start === end || !/^https?:\/\/[^/?#\s<>\\][^\s<>\\]*$/i.test(address)
+				|| codeBlockAtLine(text.split("\n"), lineSpan(text, start, end)[0])) return null;
+			try { if (!new URL(address).hostname) return null; } catch { return null; }
+			const label = text.slice(start, end);
+			if (!label.trim() || /[\r\n[\]\uFFFC]/.test(label) || /[!\\]$/.test(text.slice(0, start))) return null;
+			const line = text.lastIndexOf("\n", start - 1) + 1;
+			const tokens = readingInlineTokens(text.slice(line).split("\n", 1)[0], true);
+			if (tokens.some(t => (t.type === "link" || t.type === "code") && t.start + line < end && t.end + line > start)) return null;
+			const md = "[" + label + "](" + address + ")";
+			if (scanMarkdownLinks(md).next().value?.end !== md.length) return null;
+			return md;
+		}
+
+		function decideKeyAction(value, pos, key, mods = {}) {
 			if (key === "Enter") {
+				// Ctrl/Cmd+Enter 由 DSH 决定排队或插话。其他组合也不改写草稿。
+				if (mods.ctrl || mods.meta || mods.alt) return null;
 				// 围栏行上的 Enter（含 Shift+Enter）：自动补全完整代码块——
 				// 块内空行（光标落点）+ 闭合围栏 + 块后空行（↓ 跳出落点）。
 				// Shift+Enter 原语义是官方换行，在围栏行上替换为补全（用户流：
@@ -931,22 +1233,19 @@ window.__ModuleLoader__.load({
 				const lineStart = before.lastIndexOf("\n") + 1;
 				const linesBefore = before.split("\n");
 				const lineIndex = linesBefore.length - 1;
-				const block = codeBlockAtLine(String(value).split("\n"), lineIndex);
+				const lines = String(value).split("\n");
+				const block = codeBlockAtLine(lines, lineIndex);
 				if (block && (block.end != null || block.start < lineIndex)) return null;
 				const m = parseFenceLine(before.slice(lineStart));
 				if (!m) {
 					// 表格首行行尾的 Enter（含 Shift+Enter）：自动补分隔行 + 空行，
 					// 光标落空行（继续打表体）。只认首尾包夹形态（|列A|列B|），且下一
 					// 行已是分隔行时不重复补（防连按 Enter 反复插入）。
-					const tv = String(value);
-					const tnl = tv.indexOf("\n", lineStart);
-					const tEnd = tnl === -1 ? tv.length : tnl;
-					const tbl = tv.slice(lineStart, tEnd).match(/^\s*\|(.+)\|\s*$/);
-					if (tbl && tbl[1].indexOf("|") !== -1 && pos === tEnd) {
-						const nextNl = tv.indexOf("\n", tEnd + 1); // 从行尾+1 搜（tEnd 处本身就是 \n）
-						const nextLine = tv.slice(tEnd + 1, nextNl === -1 ? tv.length : nextNl);
-						if (!/^\s*\|[-\s|:]*-{3,}/.test(nextLine)) {
-							const cols = tbl[1].split("|").length;
+					const curLine = lines[lineIndex];
+					const lineEnd = lineStart + curLine.length;
+					if (pos === lineEnd && /^\s*\|.*\|\s*$/.test(curLine)) {
+						const cols = newTableColumns(lines, lineIndex);
+						if (cols) {
 							const sep = "\n|" + "---|".repeat(cols) + "\n";
 							return { type: "table-sep", insert: sep, cursor: pos + sep.length };
 						}
@@ -956,20 +1255,16 @@ window.__ModuleLoader__.load({
 					// 退出列表：删除行首标记，行原地变普通行（两次 Shift+Enter
 					// 即结束列表的流：第一次续出空项，第二次退出）。光标不在行尾
 					// 时放行官方（本行内普通换行，不做拆项）。
-					const text = String(value);
-					const nlIdx = text.indexOf("\n", lineStart);
-					const lineEnd = nlIdx === -1 ? text.length : nlIdx;
-					const curLine = text.slice(lineStart, lineEnd);
 					const lm = curLine.match(LIST_RE);
 					if (lm && pos === lineEnd) {
 						const rest = curLine.slice(lm[0].length);
-						if (rest.trim() === "") {
-							// 空项退出：删除「缩进+标记+空白」，光标落行首
-							return { type: "list-exit", rangeStart: lineStart, rangeEnd: lineStart + lm[0].length, cursor: lineStart };
+						const task = TASK_RE.exec(rest);
+						if (rest.slice(task?.[0].length ?? 0).trim() === "") {
+							return { type: "list-exit", rangeStart: lineStart, rangeEnd: lineEnd, cursor: lineStart };
 						}
 						const mark = lm[2];
 						const nextMark = lm[3] ? String(parseInt(lm[3], 10) + 1) + lm[4] : mark;
-						const prefix = lm[1] + nextMark + " ";
+						const prefix = lm[1] + nextMark + " " + (task ? "[ ] " : "");
 						return { type: "list", insert: "\n" + prefix, cursor: pos + 1 + prefix.length };
 					}
 					// 引用行尾的 Enter（含 Shift+Enter）：自动续「> 」前缀（与列表续项
@@ -1277,6 +1572,256 @@ window.__ModuleLoader__.load({
 			};
 		}
 
+		// 材料只描述原生草稿的一段区间。偏移和 Lexical 一致用 UTF-16，显示计数按码点，CRLF 算一个换行。
+		function materialStats(text) {
+			const normalized = text.replace(/\r\n?/g, "\n");
+			let chars = 0, lines = 1;
+			for (const c of normalized) {
+				chars++;
+				if (c === "\n") lines++;
+			}
+			return { lines, chars, first:normalized.split("\n", 1)[0] };
+		}
+
+		function materialLimits(prefs = {}) {
+			const limit = (n, fallback) => Number.isSafeInteger(n) && n > 0 ? n : fallback;
+			return { enabled:prefs.autoFold !== false, lines:limit(prefs.foldLines, 100), chars:limit(prefs.foldChars, 5000) };
+		}
+
+		function materialCandidate(clip, plainGesture, limits) {
+			const text = clip.plain;
+			if (!limits.enabled || plainGesture || !text || clip.hasFiles || HAS_CHIP.test(clip.html)
+				|| text.includes(CHIP_CHAR) || !text.trim()) return false;
+			if (text.length < Math.min(limits.lines, limits.chars)) return false;
+			const { lines, chars } = materialStats(text);
+			return lines >= limits.lines || chars >= limits.chars;
+		}
+
+		// Excel 的文本剪贴板用双引号包住换行和制表符，内部双引号写两次。
+		function parseSheet(value) {
+			if (!value.includes("\t")) return null;
+			const text = value.replace(/\r\n?/g,"\n").replace(/\n$/,"");
+			const rows = [];
+			let row = [], field = "", quoted = false, closed = false;
+			for (let i = 0; i <= text.length; i++) {
+				const ch = text[i] ?? "\n";
+				if (quoted) {
+					if (ch !== '"') field += ch;
+					else if (text[i+1] === '"') { field += '"'; i++; }
+					else { quoted = false; closed = true; }
+				} else if (ch === "\t" || ch === "\n") {
+					row.push(field);
+					field = "";
+					closed = false;
+					if (ch === "\n") {
+						if (row.length < 2 || (rows.length && row.length !== rows[0].length)) return null;
+						rows.push(row);
+						row = [];
+					}
+				} else if (closed) return null;
+				else if (!field && ch === '"') quoted = true;
+				else field += ch;
+			}
+			return quoted || !rows.length ? null : rows;
+		}
+
+		function sheetText(rows) {
+			return rows.map(row => row.map(value => /["\t\n\r]/.test(value)
+				? '"' + value.replace(/"/g,'""') + '"' : value).join("\t")).join("\r\n");
+		}
+
+		function encodeCell(value) {
+			return value.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;")
+				.replace(/[\\|*_~\x60\[]/g,"\\$&").replace(/\n/g,"<br>").replace(/\t/g,"&#9;")
+				.replace(/^ +|(?<=\S) +$/g, spaces => "&#32;".repeat(spaces.length));
+		}
+		const cellEntities = { "&amp;":"&","&lt;":"<","&gt;":">","&#9;":"\t","&#32;":" " };
+		const cellCode = /<br\s*\/?>|&(?:amp|lt|gt|#9|#32);/gi;
+		function decodeCell(text) {
+			return text.replace(cellCode, s => cellEntities[s.toLowerCase()] ?? "\n");
+		}
+		function sheetMarkdown(rows) {
+			const lines = rows.map(row => "| " + row.map(value => encodeCell(value) || " ").join(" | ") + " |");
+			lines.splice(1,0,"| " + rows[0].map(() => "---").join(" | ") + " |");
+			return lines.join("\n");
+		}
+		function materialTable(value) {
+			const rows = parseSheet(value);
+			return rows && rows.length > 1 ? sheetMarkdown(rows) : null;
+		}
+
+		function sheetPaste(raw, html) {
+			if ((!raw.includes("\t") && !/<table[\s>]/i.test(html)) || HAS_CHIP.test(html) || raw.includes(CHIP_CHAR)) return null;
+			let rows = parseSheet(raw), isHtml = false, warning = "";
+			if (/<table[\s>]/i.test(html)) {
+				// 模板保持脱离页面，只读单元格文本。混有正文的网页沿用原有整段转换。
+				const template = document.createElement("template");
+				template.innerHTML = html;
+				const tree = template.content;
+				tree.querySelectorAll("script,style,meta,link,title").forEach(el => el.remove());
+				const tables = tree.querySelectorAll("table");
+				if (tables.length !== 1) return null;
+				const table = tables[0];
+				table.remove();
+				if (tree.textContent.trim()) return null;
+				isHtml = true;
+				table.querySelectorAll("br").forEach(br => br.replaceWith("\n"));
+				table.querySelectorAll('span[style*="mso-spacerun"]').forEach(el => el.textContent = el.textContent.replace(/\u00a0/g," "));
+				const rich = Array.from(table.rows, tr => Array.from(tr.cells, td => td.textContent.replace(/\r\n?/g,"\n")));
+				if (!rich.length || !rich[0].length || rich.some(row => row.length !== rich[0].length)
+					|| table.querySelector('[rowspan]:not([rowspan="1"]),[colspan]:not([colspan="1"]),img,caption')) {
+					warning = "原表包含合并单元格、图片、标题或不齐的列。只能保留分列文本。";
+					if (!rows) return {warning, markdown:null};
+				} else {
+					if (rows && JSON.stringify(rows) !== JSON.stringify(rich)) warning = "网页表格和剪贴板文本不一致，将采用剪贴板中的分列文本。";
+					if (table.querySelector("a,b,strong,em,i,s,code,del")) warning += "转换为数据表会去掉单元格内的链接和文字格式。";
+					rows ||= rich;
+				}
+			}
+			if (!rows || (!isHtml && !raw.trim())) return null;
+			const markdown = sheetMarkdown(rows);
+			if (markdown.includes(CHIP_CHAR)) return null;
+			const changes = [];
+			rows.forEach((row,i) => row.forEach((value,j) => {
+				if (changes.length >= 4 || !/[\n\t]|^ | $/.test(value)) return;
+				changes.push("第 " + (i+1) + " 行第 " + (j+1) + " 列  " + JSON.stringify(value.slice(0,50)) + " → " + encodeCell(value).slice(0,90));
+			}));
+			return { markdown, warning:[warning,...changes].filter(Boolean).join("\n"), ask:!isHtml || !!warning || !!changes.length };
+		}
+
+		function materialFormats(raw, html) {
+			const formats = { raw };
+			const rich = decideRichPaste({ plain:raw, html }, false);
+			if (rich.markdown) formats.markdown = rich.markdown;
+			else if (hasReadingMarkup(raw)) formats.markdown = raw;
+			const sheet = sheetPaste(raw,html);
+			if (sheet) {
+				formats.table = sheet.markdown;
+				formats.tableWarning = sheet.warning;
+				// 有差异的 HTML 表格不能通过普通 Markdown 入口绕开预览。
+				if (/<table[\s>]/i.test(html)) delete formats.markdown;
+			}
+			return formats;
+		}
+
+		function materialFormat(item, kind) {
+			const raw = item.raw;
+			if (kind === "quote") return raw.replace(/\r\n?/g, "\n").split("\n").map(line => line ? "> " + line : ">").join("\n");
+			if (kind === "code") {
+				let width = 3;
+				for (const match of raw.matchAll(/`+/g)) width = Math.max(width, match[0].length + 1);
+				const fence = "`".repeat(width);
+				return fence + (guessLang(raw.slice(0, 4096)) || "") + "\n" + raw + "\n" + fence;
+			}
+			return ["raw", "markdown", "table"].includes(kind) ? item[kind] : null;
+		}
+
+		// 有明确选区时优先采用它，避免相邻的两段相同文字互换身份。无法核对的交叠区间退回正文。
+		function rebaseMaterials(items, before, after, selection) {
+			if (before === after) return items;
+			const delta = after.length - before.length;
+			let left = selection?.start, right = selection?.end;
+			if (left == null || right + delta < left || !after.startsWith(before.slice(0, left)) || !after.endsWith(before.slice(right))) {
+				left = 0;
+				while (left < Math.min(before.length, after.length) && before[left] === after[left]) left++;
+				right = before.length;
+				while (right > left && right + delta > left && before[right - 1] === after[right + delta - 1]) right--;
+			}
+			const out = [];
+			for (const item of items) {
+				if (item.end <= left) out.push(item);
+				else if (item.start >= right) out.push({ ...item, start:item.start + delta, end:item.end + delta });
+			}
+			return out;
+		}
+
+		// 正文仅存在宿主草稿中。当前页的还原格式、撤销快照只存内存。
+		// 同标签页刷新仅恢复位置、名称与开合状态，整份草稿印记不符就不折叠。
+		const materialStore = "dsh-composer-live.materials.";
+		let nextMaterialId = 0;
+		function materialSession() {
+			try { return JSON.parse(localStorage.getItem("dsh.sessions.current"))?.sessionId || ""; }
+			catch { return ""; }
+		}
+
+		function draftStamp(text) {
+			let hash = 2166136261;
+			for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 16777619);
+			return text.length + "-" + (hash >>> 0);
+		}
+
+		function rememberMaterials(state) {
+			if (!state.session) return;
+			try {
+				const key = materialStore + state.session;
+				if (state.items.length) sessionStorage.setItem(key, JSON.stringify({
+					stamp:draftStamp(state.text),
+					items:state.items.map(({ start,end,name,folded }) => ({ start,end,name,folded })),
+				}));
+				else sessionStorage.removeItem(key);
+			} catch { /* 存储受限时继续使用内存中的区间。 */ }
+		}
+
+		function restoreMaterials(session, text) {
+			if (!session || !text) return [];
+			try {
+				const saved = JSON.parse(sessionStorage.getItem(materialStore + session));
+				if (!saved || saved.stamp !== draftStamp(text) || !Array.isArray(saved.items)) return [];
+				let last = 0;
+				return saved.items.map(({ start,end,name,folded }) => {
+					if (!Number.isInteger(start) || !Number.isInteger(end) || start < last || end <= start || end > text.length
+						|| typeof name !== "string" || name.length > 80 || text.slice(start,end).includes(CHIP_CHAR)) throw Error("无效区间");
+					last = end;
+					return { start,end,name,folded:folded === true, id:++nextMaterialId, ...materialFormats(text.slice(start,end),"") };
+				});
+			} catch { return []; }
+		}
+
+		function trackMaterials(input, text) {
+			let state = input.__clMaterials;
+			const session = materialSession();
+			if (!state || state.session !== session) {
+				state = input.__clMaterials = { session, text, items:restoreMaterials(session, text) };
+			}
+			if (state.pending && text !== state.text) {
+				const { start, end, item } = state.pending;
+				state.pending = null;
+				const size = text.length - state.text.length + end - start;
+				const inserted = text.slice(start, start + size);
+				if (size > 0 && inserted.replace(/\r\n?/g, "\n") === item.raw.replace(/\r\n?/g, "\n")
+					&& text === state.text.slice(0,start) + inserted + state.text.slice(end)) {
+					commitMaterials(state, text, { start,end }, { ...item, start, end:start + size, raw:inserted });
+					return state;
+				}
+			}
+			if (text !== state.text) {
+				if (state.history && state.previous?.text === text) {
+					const prior = state.previous;
+					state.previous = { text:state.text, items:state.items };
+					state.text = text;
+					state.items = prior.items;
+					rememberMaterials(state);
+				} else if (state.items.length) commitMaterials(state, text, state.selection);
+				else {
+					state.text = text;
+					state.items = restoreMaterials(session, text);
+					state.previous = null;
+				}
+				state.history = state.selection = null;
+			}
+			return state;
+		}
+
+		function commitMaterials(state, text, selection, item) {
+			const items = rebaseMaterials(state.items, state.text, text, selection);
+			if (item) items.push(item);
+			state.previous = { text:state.text, items:state.items };
+			state.text = text;
+			state.items = items.sort((a,b) => a.start - b.start);
+			state.selection = state.history = null;
+			rememberMaterials(state);
+		}
+
 		function decideClipboardPaste(clip, plainGesture, draft, start) {
 			if (plainGesture || clip.hasFiles) return { action: "native" };
 			if (HAS_CHIP.test(clip.html)) {
@@ -1292,6 +1837,15 @@ window.__ModuleLoader__.load({
 		}
 
 		/** 剪贴板是否带文件（图片）：FileList 与 item 列表双查（引擎可能隐藏 File 对象）。 */
+		// Windows Excel 同时给出分列文字、Office 表格以及自动生成的 image.png。
+		// 仅在三者齐备时忽略预览图。普通图片、实际文件和多附件继续交给宿主。
+		function excelPreview(data, text, html) {
+			const files = data.files;
+			return files?.length === 1 && files[0].type === "image/png" && files[0].name === "image.png"
+				&& text.includes("\t") && /<table[\s>]/i.test(html) && /mso-|office:excel|xmlns:x|x:str/i.test(html)
+				&& !HAS_CHIP.test(html) && !text.includes(CHIP_CHAR);
+		}
+
 		function clipboardHasFiles(data) {
 			try {
 				if (data.files && data.files.length > 0) return true;
@@ -1390,7 +1944,9 @@ window.__ModuleLoader__.load({
 				const cells = [];
 				for (const cell of tr.children) {
 					if (cell.tagName !== "TD" && cell.tagName !== "TH") continue;
-					cells.push(mdInline(cell).replace(/\n/g, " ").trim() || " ");
+					const text = mdInline(cell).replace(/\n/g, " ").trim() || " ";
+					const pipes = new Set(tableDelimiters(text));
+					cells.push(text.replace(/\|/g, (pipe, offset) => pipes.has(offset) ? "\\|" : pipe));
 				}
 				if (cells.length) rows.push(cells);
 			}
@@ -1501,7 +2057,7 @@ window.__ModuleLoader__.load({
 			return (
 				"#" + STYLE_ID + "{}" +
 				// 取到的对话颜色由对应的输入卡或控件继承。下面只在插件控件内定义回退。
-				`:is(.${TOOLBAR},.${FLOAT},.${TOAST},.dsh-cl-link-editor){
+				`:is(.${TOOLBAR},.${FLOAT},.${TOAST},.dsh-cl-link-editor,.dsh-cl-material,.dsh-cl-focus-host,.dsh-cl-writing){
 					--dsh-cl-control-bg:var(--dsh-cl-card-bg,var(--dsh-cl-fallback-card-bg,var(--dsw-alias-bg-layer-1,Canvas)));
 					--dsh-cl-control-fg:var(--dsh-cl-secondary,var(--dsw-alias-label-secondary,CanvasText));
 					--dsh-cl-control-border:var(--dsh-cl-control-edge,var(--dsw-alias-border-l3,currentColor));
@@ -1551,6 +2107,8 @@ window.__ModuleLoader__.load({
 				// 展开态：滚动容器定高 70vh（只有 max-height 时高度仍由内容决定——
 				// 内容少的瞬间点展开纹丝不动，用户感知「按钮失效」）
 				"." + EXPANDED + "{max-height:70vh !important;height:70vh !important;}" +
+				// 草稿自身滚到边界后，原生滚动也不能继续传给对话区。
+				"[" + READY_KEY + "='1'] " + SCROLL_SEL + "{overscroll-behavior-y:contain;}" +
 				// 自建实时渲染层：铺满 grow、z:0（编辑器 z:1 盖其上，caret/选区可见）、点击穿透
 				"." + LIVE + "{position:absolute;inset:0;z-index:0;pointer-events:none;overflow:hidden;}" +
 				"." + LIVE + " > div:not(.dsh-cl-row,.dsh-cl-bglayer){margin:var(--dsh-cl-line-margin,0);}" +
@@ -1884,9 +2442,17 @@ window.__ModuleLoader__.load({
 						}
 						i += style.length;
 					}
-				} else {
-					appendReadingText(current, text.slice(start, end), base + start);
-				}
+				} else if (parent.tagName === "TD" || parent.tagName === "TH") {
+					// 显示实际换行和空格，同时保留每个转义串在 Markdown 里的完整范围。
+					let last = start;
+					for (const match of text.slice(start,end).matchAll(cellCode)) {
+						const at = start + match.index;
+						appendReadingText(current,text.slice(last,at),base + last);
+						last = at + match[0].length;
+						appendReadingText(current,decodeCell(match[0]),base + at,base + last);
+					}
+					appendReadingText(current,text.slice(last,end),base + last);
+				} else appendReadingText(current, text.slice(start, end), base + start);
 			}
 		}
 
@@ -1918,8 +2484,8 @@ window.__ModuleLoader__.load({
 			return { ...line, text: line.text.slice(count), start: line.start + count };
 		}
 
-		function readingTableCells(line) {
-			const { text } = line;
+		// 粘贴转换、表头补全和阅读排版共用竖线判断，跳过转义符和行内代码。
+		function tableDelimiters(text) {
 			const backticks = readingBackticks(text);
 			const delimiters = [];
 			for (let i = 0; i < text.length; i++) {
@@ -1930,14 +2496,34 @@ window.__ModuleLoader__.load({
 					while (text[i + 1] === "`") i++;
 				} else if (text[i] === "|") delimiters.push(i);
 			}
+			return delimiters;
+		}
+
+		function newTableColumns(lines, index) {
+			const text = lines[index].trim();
+			const pipes = tableDelimiters(text);
+			if (pipes.length < 3 || pipes.at(-1) !== text.length - 1 || !/[^\s|]/.test(text)) return 0;
+			const isDivider = (line) => line && /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)+\|?\s*$/.test(line);
+			if (isDivider(text) || isDivider(lines[index + 1])) return 0;
+			// 已有表格的分隔行和数据行（可以省略外侧竖线）之后不再补表头。
+			for (let i = index - 1; i >= 0 && lines[i].includes("|"); i--) {
+				if (isDivider(lines[i])) return 0;
+			}
+			return pipes.length - 1;
+		}
+
+		function readingTableCells(line) {
+			const { text } = line;
+			const delimiters = tableDelimiters(text);
 			if (!delimiters.length) return null;
 			const cells = [];
 			let from = 0;
 			for (const at of [...delimiters, text.length]) {
 				const raw = text.slice(from, at);
-				const leading = raw.length - raw.trimStart().length;
 				const content = raw.trim();
-				cells.push({ text: content, start: line.start + from + leading, end: line.start + from + leading + content.length });
+				const leading = content ? raw.length - raw.trimStart().length : Math.floor(raw.length / 2);
+				const start = line.start + from + leading;
+				cells.push({ text:content, start, end:start + content.length, left:line.start + from, right:line.start + at });
 				from = at + 1;
 			}
 			if (!cells[0].text) cells.shift();
@@ -1951,6 +2537,86 @@ window.__ModuleLoader__.load({
 			const divider = readingTableCells(lines[index + 1]);
 			if (!header?.length || divider?.length !== header.length || !divider.every(cell => /^:?-{3,}:?$/.test(cell.text))) return null;
 			return { header, alignments: divider.map(({ text }) => text.endsWith(":") ? (text.startsWith(":") ? "center" : "right") : "left") };
+		}
+
+		// 表格视图、键盘和菜单共用分列规则。只在操作时定位，普通输入不额外扫描草稿。
+		function tableAt(text, pos) {
+			if (!text.includes("|") || !text.includes("---")) return null;
+			const lines = readingLines(text);
+			const at = lines.findIndex(line => line.end >= pos);
+			if (at < 0 || !lines[at].text.includes("|")) return null;
+			let first = at;
+			while (first && lines[first-1].text.includes("|")) first--;
+			let head;
+			while (first <= at) {
+				head = !readingBlockKind(lines[first].text) && readingTableHead(lines,first);
+				if (head) break;
+				first++;
+			}
+			if (!head || scanCodeBlocks(lines.map(l => l.text)).some(b => b.start <= at && (b.end ?? Infinity) >= first)) return null;
+			const width = head.header.length;
+			const rows = [head.header], divider = readingTableCells(lines[first+1]);
+			let next = first+2;
+			while (next < lines.length && !readingBlockKind(lines[next].text)) {
+				const cells = readingTableCells(lines[next]);
+				if (!cells) break;
+				if (cells.length !== width) return { invalid:next+1 };
+				rows.push(cells);
+				next++;
+			}
+			if (at >= next) return null;
+			const row = Math.max(0,at-first-1);
+			const cells = at === first+1 ? divider : rows[row];
+			const col = cells.findIndex(c => c.right >= pos);
+			return { start:lines[first].start, end:lines[next-1].end, lines:lines.slice(first,next), rows, divider,
+				row, col:col < 0 ? width-1 : col, width, separator:at === first+1, alignments:head.alignments };
+		}
+
+		function tableChange(text, pos, action) {
+			const table = tableAt(text,pos);
+			if (!table || table.invalid) return null;
+			const { start,end,lines,rows,width,divider } = table;
+			let { row,col } = table;
+			const eol = text.slice(lines[0].end,lines[0].next);
+			const output = lines.map(line => line.text);
+			if (action === "next" || action === "prev") {
+				const n = row * width + col + (action === "next" ? 1 : -1);
+				if (n < 0) return { exit:true, start:Math.max(0,start-(text[start-2] === "\r" ? 2 : 1)) };
+				row = Math.floor(n / width);
+				col = n % width;
+				if (row < rows.length) return { move:true, start:rows[row][col].start };
+				output.push("|" + "  |".repeat(width));
+			} else if (action === "above" || action === "below") {
+				if (!row && action === "above") return null;
+				if (action === "below") row++;
+				output.splice(row+1,0,"|" + "  |".repeat(width));
+			} else if (action === "deleteRow") {
+				if (!row) return null;
+				output.splice(row+1,1);
+				row = Math.min(row,rows.length-2);
+			} else if (["before","after","deleteCol"].includes(action)) {
+				if (action === "deleteCol" && width === 1) return null;
+				if (action === "after") col++;
+				// 已有单元格保留原始空白、转义和行内标记。
+				[rows[0],divider,...rows.slice(1)].forEach((cells,i) => {
+					const values = cells.map(c => text.slice(c.left,c.right));
+					if (action === "deleteCol") values.splice(col,1);
+					else values.splice(col,0,i === 1 ? " --- " : "  ");
+					output[i] = "|" + values.join("|") + "|";
+				});
+				if (action === "deleteCol") col = Math.min(col,width-2);
+			} else if (["left","center","right"].includes(action)) {
+				const marker = {left:":---",center:":---:",right:"---:"}[action];
+				const cell = divider[col];
+				output[1] = text.slice(lines[1].start,cell.start) + marker + text.slice(cell.end,lines[1].end);
+			} else return null;
+			const source = output.join(eol);
+			const edit = replaceSpan(text,start,end,source);
+			const target = readingLines(source,start)[row ? row+1 : 0];
+			const cell = readingTableCells(target)?.[col];
+			if (!cell) return null;
+			edit.start = edit.end = cell.start;
+			return edit;
 		}
 
 		function appendReadingTable(parent, lines, index, { header, alignments }) {
@@ -2012,7 +2678,7 @@ window.__ModuleLoader__.load({
 				const marker = readingListMarker(line.text);
 				if (!marker || marker.indent !== first.indent || marker.ordered !== first.ordered) break;
 				const firstLine = readingLineSlice(line, marker.width);
-				const task = /^\[([ xX])\](?:[ \t]+|$)/.exec(firstLine.text);
+				const task = TASK_RE.exec(firstLine.text);
 				const item = readingElement("li", line.start, line.end);
 				const markerStart = line.start + marker.indent;
 				const decoration = readingElement("span", markerStart, firstLine.start, "dsh-cl-reading-marker");
@@ -2068,12 +2734,17 @@ window.__ModuleLoader__.load({
 			const last = lines[end];
 			const wrapper = readingElement("div", first.start, last.end, "dsh-cl-reading-code");
 			wrapper.append(readingFence(first, "open"));
-			if (lang) {
+			{
 				const typed = fence.lang || "";
 				const langAt = typed ? first.start + first.text.toLowerCase().lastIndexOf(typed.toLowerCase()) : first.start;
 				const langEnd = typed ? langAt + typed.length : first.end;
 				const badge = readingElement("span", langAt, langEnd, "dsh-cl-reading-language");
-				appendReadingText(badge, typed || lang, langAt, langEnd);
+				badge.dataset.clCodeAt = String(first.start);
+				badge.tabIndex = 0;
+				badge.setAttribute("role", "button");
+				badge.setAttribute("aria-label", "代码块操作 · " + (typed || lang || "自动识别"));
+				badge.title = "选择语言、复制、收起或移除围栏";
+				if (typed || lang) appendReadingText(badge, typed || lang, langAt, langEnd);
 				wrapper.append(badge);
 			}
 			const pre = readingElement("pre", first.next, last.start);
@@ -2185,18 +2856,154 @@ window.__ModuleLoader__.load({
 			}
 		}
 
-		function buildReadingSurface(src) {
+		function materialSurface(src, items) {
 			const fragment = document.createDocumentFragment();
-			if (!src) return fragment;
+			let at = 0;
+			const body = end => {
+				const text = src.slice(at, end);
+				if (!text) {
+					const line = readingElement("div", at, at);
+					appendReadingText(line, "\u200b", at, at);
+					fragment.append(line);
+				} else if (text.length >= 30000) {
+					const block = readingElement("div", at, end);
+					block.style.whiteSpace = "pre-wrap";
+					appendReadingText(block, text, at);
+					fragment.append(block);
+				} else fragment.append(buildReadingSurface(text, at));
+			};
+			for (const item of items) {
+				const { start,end,folded } = item;
+				body(start);
+				if (item.chapter) {
+					const group = readingElement("section",start,end,"dsh-cl-material");
+					const expand = document.createElement("button");
+					expand.type = "button";
+					expand.dataset.clChapter = start;
+					expand.textContent = "展开本节 · "+materialStats(src.slice(start,end)).chars+" 字符 · 全文发送";
+					group.append(expand);
+					fragment.append(group);
+					at = end;
+					continue;
+				}
+				const value = src.slice(start,end);
+				const { first,lines,chars } = materialStats(value);
+				const group = readingElement("section", start, end, "dsh-cl-material");
+				group.dataset.clMaterialId = item.id;
+				const header = document.createElement("div");
+				const name = document.createElement("strong");
+				name.textContent = item.name || "材料";
+				const summary = document.createElement("span");
+				summary.textContent = lines + " 行 · " + chars + " 字符 · 全文发送";
+				header.append(name, summary);
+				const actions = document.createElement("div");
+				actions.className = "dsh-cl-material-actions";
+				const add = (kind, title) => {
+					const button = document.createElement("button");
+					button.type = "button";
+					button.dataset.clMaterial = kind;
+					button.textContent = title;
+					actions.append(button);
+					return button;
+				};
+				add("fold", folded ? "展开" : "收起").setAttribute("aria-expanded", String(!folded));
+				add("edit", "编辑与命名");
+				add("copy", "复制");
+				add("more", "更多").setAttribute("aria-expanded", String(!!item.more));
+				group.append(header, actions);
+				if (item.more) {
+					for (const [key, title] of [["raw","原文"],["markdown","Markdown"],["quote","引用"],["code","代码块"],["table","表格"]]) {
+						if (item[key] || key === "quote" || key === "code") add(key,title);
+					}
+					add("body","转为正文");
+					add("remove","移除");
+				}
+				if (folded) {
+					const preview = document.createElement("div");
+					preview.className = "dsh-cl-material-preview";
+					preview.textContent = first.slice(0,200) || "（首行为空）";
+					group.append(preview);
+				} else {
+					const block = readingElement("pre", start, end);
+					appendReadingText(block, value, start);
+					group.append(block);
+				}
+				fragment.append(group);
+				at = end;
+			}
+			body(src.length);
+			return fragment;
+		}
+
+		function readingLines(src, base = 0) {
 			const lines = [];
 			let start = 0;
 			for (const match of src.matchAll(/\r\n|\n/g)) {
 				const end = match.index;
 				const next = end + match[0].length;
-				lines.push({ text: src.slice(start, end), start, end, next });
+				lines.push({ text: src.slice(start, end), start:start+base, end:end+base, next:next+base });
 				start = next;
 			}
-			lines.push({ text: src.slice(start), start, end: src.length, next: src.length });
+			lines.push({ text: src.slice(start), start:start+base, end:src.length+base, next:src.length+base });
+			return lines;
+		}
+
+		// 工具只在打开时扫描原文。位置始终使用宿主的 UTF-16 偏移，引用节点占一位。
+		function draftOutline(text) {
+			const lines = readingLines(text);
+			const blocks = new Map(scanCodeBlocks(lines.map(l => l.text)).map(b => [b.start,b.end ?? lines.length]));
+			const headings = [], stack = [];
+			for (let i = 0; i < lines.length; i++) {
+				if (blocks.has(i)) { i = blocks.get(i); continue; }
+				const line = lines[i];
+				if (readingBlockKind(line.text) !== "heading") continue;
+				const [prefix,marks] = /^ {0,3}(#{1,6})[ \t]*/.exec(line.text);
+				const title = line.text.slice(prefix.length).replace(/(?:^|[ \t]+)#+[ \t]*$/, "");
+				while (stack.length && stack[stack.length-1].level >= marks.length) stack.pop().end = line.start;
+				const item = { level:marks.length, title, line:i+1, start:line.start,
+					at:line.start+prefix.length, body:line.next, end:text.length };
+				headings.push(item);
+				stack.push(item);
+			}
+			return headings;
+		}
+
+		function findInDraft(text, query) {
+			const hits = [];
+			if (!query || query.includes(CHIP_CHAR)) return hits;
+			for (let pos = 0; (pos = text.indexOf(query,pos)) !== -1; pos += query.length) hits.push(pos);
+			return hits;
+		}
+
+		function replaceDraftHits(text, hits, query, value) {
+			if (!hits.length || !query || query.includes(CHIP_CHAR) || value.includes(CHIP_CHAR)) return null;
+			let cursor = 0;
+			const parts = [];
+			for (const pos of hits) {
+				if (pos < cursor || !text.startsWith(query,pos)) return null;
+				parts.push(text.slice(cursor,pos),value);
+				cursor = pos + query.length;
+			}
+			parts.push(text.slice(cursor));
+			return { text:parts.join(""), start:hits[0], end:hits[0]+value.length };
+		}
+
+		function inputPrefs() {
+			try { return JSON.parse(localStorage.getItem(PREFS_KEY)) || {}; } catch { return {}; }
+		}
+		const writingDefaults = {
+			floatBar:false, sourceMode:false, nativeEnter:false, nativeTab:false, plainPaste:false,
+			autoFold:true, foldLines:100, foldChars:5000, focusWidth:900,
+		};
+
+		function useHostKey(key, prefs) {
+			return key === "Tab" && prefs.nativeTab === true || key === "Enter" && prefs.nativeEnter === true;
+		}
+
+		function buildReadingSurface(src, base = 0) {
+			const fragment = document.createDocumentFragment();
+			if (!src) return fragment;
+			const lines = readingLines(src,base);
 			appendReadingBlocks(fragment, lines);
 			return fragment;
 		}
@@ -2295,7 +3102,7 @@ window.__ModuleLoader__.load({
 				.dsh-cl-reading .dsh-cl-reading-table { overflow-x: auto; }
 				.dsh-cl-reading table { width: 100%; border-collapse: collapse; font-size: .93em; white-space: normal; }
 				.dsh-cl-reading :is(td,th) {
-					min-width: 7em; padding: .27em .62em; vertical-align: top;
+					min-width: 7em; padding: .27em .62em; vertical-align: top; white-space:pre-wrap;
 				}
 				.dsh-cl-reading th {
 					background: var(--dsh-cl-head,var(--dsw-alias-bg-layer-2,color-mix(in srgb,currentColor 8%,transparent)));
@@ -2356,6 +3163,8 @@ window.__ModuleLoader__.load({
 			const S = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">';
 			const icons = {
 				bold: '<path d="M4 2.5h4.2a2.4 2.4 0 0 1 0 4.8H4zm0 4.8h4.8a2.6 2.6 0 0 1 0 5.2H4z"/>',
+				strike: '<path d="M12 4c-1-2-7-2.7-7 .5 0 2.3 5 2.5 6 4M4 12c1.5 2.5 8 2.4 7.5-1.3M2 8h12"/>',
+				more: '<path d="M3 8h.1M8 8h.1M13 8h.1" stroke-width="2.6"/>',
 				italic: '<path d="M10.5 2.5h-4M9.5 13.5h-4M9.8 2.5L6.2 13.5"/>',
 				code: '<path d="M9.5 4L5.5 8l4 4M13 4L9 8l4 4"/>',
 				link: '<path d="M6.5 9.5l3-3M5 7L3.8 8.2a2.4 2.4 0 0 0 3.4 3.4L8.4 10.4M11 9l1.2-1.2a2.4 2.4 0 0 0-3.4-3.4L7.6 5.6"/>',
@@ -2641,7 +3450,102 @@ window.__ModuleLoader__.load({
 		function readingLayoutCss() {
 			return `
 				.dsh-cl-reading[hidden], .dsh-cl-reading-caret[hidden] { display:none!important }
+				.dsh-cl-focus-host {
+					position:fixed!important; z-index:110; inset:0!important; box-sizing:border-box;
+					width:100%!important; max-width:none!important; height:100dvh!important; max-height:none!important;
+					margin:0!important; padding:clamp(8px,3vh,32px) max(10px,calc((100vw - var(--cl-writing-width,900px))/2))!important;
+					background:var(--dsw-alias-bg-base,var(--dsh-cl-control-bg))!important;
+					display:flex!important; flex-direction:column; align-items:stretch; gap:8px;
+				}
+				.dsh-cl-focus-host > [data-composer-card] {
+					flex:1 1 auto!important; width:100%!important; max-width:none!important; min-height:0!important; max-height:none!important;
+				}
+				.dsh-cl-focus-host [data-input-scroll] { height:auto!important; max-height:none!important; min-height:0; flex:1 1 auto!important }
+				.dsh-cl-focusbar,.dsh-cl-writing header,.dsh-cl-outline-row,.dsh-cl-write-actions {
+					display:flex;align-items:center;justify-content:space-between;gap:6px;
+				}
+				.dsh-cl-focusbar,.dsh-cl-writing { font:14px/1.5 var(--dsw-font-family,system-ui,sans-serif);color:var(--dsw-alias-label-primary,CanvasText) }
+				.dsh-cl-focusbar span {margin-right:auto; color:var(--dsw-alias-label-secondary,inherit); font-variant-numeric:tabular-nums}
+				.dsh-cl-focus-host > .dsh-cl-focusbar {align-self:stretch;width:100%;min-height:34px}
+				.dsh-cl-focus-host > .dsh-cl-focusbar > :is(select,button) {flex-shrink:0}
+				.dpr-reader .dsh-cl-quote,.dsh-cl-quote-limit {
+					display:inline-flex;align-items:center;gap:4px;cursor:pointer;min-height:30px;
+					background:transparent;color:inherit;border:1px solid var(--dsw-alias-border-l3,currentColor);
+					border-radius:8px;padding:3px 9px;font:inherit;
+				}
+				.dsh-cl-quote-limit {position:fixed;z-index:160;background:var(--dsw-alias-bg-layer-1,Canvas);color:var(--dsw-alias-label-primary,CanvasText);font-size:13px}
+				.dpr-reader .dsh-cl-quote:hover {background:color-mix(in srgb,currentColor 9%,transparent)}
+				.dsh-cl-writing {
+					position:fixed;z-index:160;right:12px;top:12px;margin:0;padding:12px;border-radius:12px;
+					width:min(334px,calc(100vw - 24px));box-sizing:border-box; max-height:min(58dvh,520px);
+					overflow:auto; overscroll-behavior:contain; background:var(--dsh-cl-control-bg,Canvas);
+					border:1px solid var(--dsh-cl-control-border); box-shadow:0 6px 24px var(--dsh-cl-control-shadow);
+				}
+				.dsh-cl-writing header {font-weight:600;margin-bottom:8px}
+				:is(.dsh-cl-writing,.dsh-cl-focusbar) :is(button,input,select),.dsh-cl-material [data-cl-chapter] {
+					color:inherit;font:inherit;background:var(--dsh-cl-control-bg,Canvas);padding:5px 9px;
+					border:1px solid var(--dsh-cl-control-border);border-radius:7px;cursor:pointer;
+				}
+				.dsh-cl-writing input {width:100%;box-sizing:border-box;margin-bottom:6px;cursor:text}
+				.dsh-cl-writing small {display:block;margin:4px 0 10px;color:var(--dsw-alias-label-secondary,inherit);overflow-wrap:anywhere;white-space:pre-wrap}
+				.dsh-cl-writing .dsh-cl-hit {display:block;margin-bottom:9px;overflow-wrap:anywhere;font-size:13px;white-space:pre-wrap}
+				.dsh-cl-write-actions {display:grid;grid-template-columns:1fr 1fr}
+				.dsh-cl-outline-row {margin:4px 0}
+				.dsh-cl-outline-row button:first-child {flex:1;min-width:0;border-color:transparent;text-align:left;overflow-wrap:anywhere}
+				:is(.dsh-cl-writing,.dsh-cl-focusbar) button:enabled:hover,.dsh-cl-material [data-cl-chapter]:hover {background:color-mix(in srgb,currentColor 9%,transparent)}
+				.dsh-cl-writing button:disabled {opacity:.52}
+				.dsh-cl-prefs label:has([type=checkbox]) {display:flex;align-items:center;justify-content:space-between;gap:8px}
+				.dsh-cl-prefs footer {flex-wrap:wrap}
+				.dsh-cl-prefs footer button:first-child {margin-right:auto}
 				.dsh-cl-reading { position:relative; padding:var(--cl-reading-padding,0); }
+				.dsh-cl-material {
+					display:block; box-sizing:border-box; margin:.3em 0; padding:.55em .7em; min-width:0; max-width:100%;
+					font-family:var(--dsw-font-family,var(--dsh-font-family-text-default,inherit));
+					border:1px solid var(--dsh-cl-control-border); border-radius:var(--dsw-radius-md,.5rem);
+					background:color-mix(in srgb,currentColor 4%,var(--dsh-cl-control-bg));
+				}
+				.dsh-cl-material > div { display:flex; gap:.25rem .65rem; align-items:center; flex-wrap:wrap; font:inherit; font-size:.9em; user-select:none }
+				.dsh-cl-material > div > strong { overflow-wrap:anywhere }
+				.dsh-cl-material > div > span { opacity:.86 }
+				.dsh-cl-material > div.dsh-cl-material-preview { display:block; overflow:hidden; text-overflow:ellipsis; white-space:pre; opacity:.78 }
+				.dsh-cl-material > .dsh-cl-material-actions { gap:.35rem; margin-block:.35rem; cursor:default }
+				.dsh-cl-material button {
+					font:inherit; font-weight:500; line-height:1.4; white-space:nowrap; cursor:pointer;
+					padding:.25em .65em; min-height:26px; border-radius:var(--dsw-radius-sm,.375rem);
+					color:var(--dsw-alias-label-primary,inherit); border:1px solid var(--dsh-cl-control-border);
+					background:var(--dsw-alias-button-elevated-fill,var(--dsh-cl-control-bg));
+				}
+				.dsh-cl-material button:is([data-cl-material=fold],[aria-expanded=true]) {
+					color:var(--dsw-alias-link,var(--dsh-cl-link,inherit));
+					border-color:var(--dsw-alias-button-ghost-active-border,currentColor);
+					background:var(--dsw-alias-button-ghost-active-fill,color-mix(in srgb,currentColor 10%,transparent));
+				}
+				.dsh-cl-material button:hover { background:var(--dsw-alias-button-floating-hover,var(--dsw-alias-interactive-bg-hover,color-mix(in srgb,currentColor 12%,transparent))); border-color:currentColor }
+				.dsh-cl-material button:active { background:var(--dsw-alias-interactive-bg-active,color-mix(in srgb,currentColor 20%,transparent)) }
+				.dsh-cl-material button:focus-visible { outline:2px solid var(--dsw-alias-link,Highlight); outline-offset:1px }
+				@media (max-width:480px) {
+					.dsh-cl-material > .dsh-cl-material-actions { gap:.25rem }
+					.dsh-cl-material button { padding-inline:.3em; min-height:32px }
+				}
+				/* pre 只用来保留原文空白。字体和颜色跟随输入框，滚到边界不带动外层正文。 */
+				.dsh-cl-material > pre {
+					max-height:32vh; overflow:auto; overscroll-behavior:contain;
+					margin:.35em 0 0; padding:.4em 0 0; border-block-start:1px solid var(--dsh-cl-control-border);
+					white-space:pre; font:inherit; color:inherit;
+				}
+				.dsh-cl-material-editor { width:min(38rem,90vw); max-height:80vh; overflow:auto }
+				.dsh-cl-material-editor textarea { font:inherit; color:inherit; padding:.4em; border:1px solid var(--dsh-cl-control-border); border-radius:.3em; background:transparent; resize:vertical }
+				.dsh-cl-material-editor input[type=checkbox] { justify-self:start; width:1.1em; height:1.1em }
+				.dsh-cl-table-dialog { width:min(34rem,92vw); font-family:var(--dsw-font-family,inherit) }
+				.dsh-cl-table-dialog p { white-space:pre-wrap; overflow-wrap:anywhere }
+				.dsh-cl-table-dialog pre { overflow:auto; max-height:32vh; padding:.6em; background:var(--dsh-cl-block,transparent); overscroll-behavior:contain }
+				.dsh-cl-table-dialog footer { flex-wrap:wrap }
+				.dsh-cl-table-dialog button:last-child { background:var(--dsw-alias-button-ghost-active-fill,transparent); color:var(--dsw-alias-link,inherit) }
+				.dsh-cl-actions .dsh-cl-table-status { grid-column:1/-1; padding:.4em; font-weight:600; color:var(--dsw-alias-label-secondary,inherit) }
+				.dsh-cl-actions[aria-label="表格操作"] { grid-template-columns:repeat(6,minmax(0,1fr)) }
+				.dsh-cl-actions[aria-label="表格操作"] > button { grid-column:span 3 }
+				.dsh-cl-actions[aria-label="表格操作"] > button[aria-pressed] { grid-column:span 2 }
+				.dsh-cl-actions[aria-label="表格操作"] > button[aria-pressed=true] { background:var(--dsw-alias-button-ghost-active-fill,transparent); color:var(--dsw-alias-link,inherit) }
 				.dsh-cl-reading-on { position:relative; overflow:clip }
 				.dsh-cl-reading-on > [data-composer-input] { position:absolute!important; inset:0 0 auto!important; width:100%!important; max-height:100%!important; overflow:clip!important; opacity:0!important; pointer-events:none!important; }
 				.dsh-cl-reading-on > .dsh-cl-live, .dsh-cl-reading-on > .dsh-cl-sentinel { visibility:hidden }
@@ -2649,6 +3553,32 @@ window.__ModuleLoader__.load({
 				.dsh-cl-reading-on > :is([data-composer-input], .dsh-cl-live) { translate:var(--cl-input-x,0px) var(--cl-input-y,0px); }
 				.dsh-cl-reading ::highlight(dsh-cl-composition) { text-decoration:underline; }
 				.dsh-cl-reading-caret { position:absolute; pointer-events:none; width:1.5px; background:var(--dsh-cl-ink,currentColor); z-index:2; }
+				.dsh-cl-btn[hidden],.dsh-cl-reading pre[hidden]{display:none!important}
+				.dsh-cl-reading .dsh-cl-reading-language{cursor:pointer;user-select:none}
+				.dsh-cl-reading-language::after{content:attr(data-summary) "  ▾";opacity:.9}
+				.dsh-cl-reading-language:empty::before{content:"代码"}
+				.dsh-cl-reading-language:hover,.dsh-cl-reading-language:focus-visible{text-decoration:underline}
+				.dsh-cl-toolbar{container-type:inline-size}
+				.dsh-cl-toolbar>.dsh-cl-btn{flex:0 1 27px;min-width:0}
+				@container (max-width:333px){
+					.dsh-cl-toolbar>.dsh-cl-btn:is([data-cl="strike"],[data-cl="link"],[data-cl="block"],[data-cl="list"]){display:none}
+				}
+				.dsh-cl-actions {
+					position:fixed;inset:auto;z-index:200;box-sizing:border-box;overflow:auto;
+					width:min(284px,calc(100vw - 12px));margin:0;padding:6px;
+					background:var(--dsh-cl-control-bg);color:var(--dsh-cl-ink,var(--dsw-alias-label-primary,CanvasText));
+					border:1px solid var(--dsh-cl-control-border);border-radius:12px;
+					box-shadow:0 6px 24px var(--dsh-cl-control-shadow);
+					display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:3px;font:13px/1.45 system-ui,sans-serif;
+				}
+				.dsh-cl-actions :is(button,select) {
+					box-sizing:border-box;cursor:pointer;padding:7px 5px;border-radius:7px;
+					border:0;background:transparent;color:inherit;font:inherit;min-width:0;text-align:center;
+				}
+				.dsh-cl-actions select{grid-column:1/-1;background:var(--dsh-cl-control-bg);border:1px solid var(--dsh-cl-control-border)}
+				.dsh-cl-actions :is(button,select):enabled:hover{background:color-mix(in srgb,currentColor 10%,transparent)}
+				.dsh-cl-actions button:disabled{opacity:.4;cursor:default}
+				.dsh-cl-actions :focus-visible{outline:2px solid var(--dsh-cl-link,Highlight);outline-offset:-2px}
 				.dsh-cl-link-editor {
 					box-sizing:border-box; width:min(26rem,90vw); padding:1rem;
 					border:1px solid var(--dsh-cl-control-border); border-radius:.65rem;
@@ -2694,6 +3624,10 @@ window.__ModuleLoader__.load({
 		}
 
 		function activateReadingControl(card, input, control) {
+			if (control.hasAttribute("data-cl-code-at")) {
+				openEditMenu(card, input, control, Number(control.dataset.clCodeAt));
+				return;
+			}
 			const src = card.__dshClReading.__source;
 			if (control.hasAttribute("data-cl-task-offset")) {
 				const pos = Number(control.dataset.clTaskOffset);
@@ -2738,6 +3672,8 @@ window.__ModuleLoader__.load({
 
 		function readingHit(view, x, y) {
 			const target = document.elementFromPoint(x, y);
+			const empty = target?.closest("td,th")?.querySelector(".dsh-cl-reading-empty");
+			if (empty && view.contains(empty)) return readRange(empty).start;
 			const chip = target?.closest(".dsh-cl-reading-reference");
 			if (chip && view.contains(chip)) {
 				const rect = chip.firstElementChild.getBoundingClientRect();
@@ -2768,6 +3704,15 @@ window.__ModuleLoader__.load({
 		}
 
 		function editableReadingPoint(view, src, pos) {
+			// 用键盘回到折叠的代码时先展开，避免光标落入不可见的文字。
+			for (const pre of view.querySelectorAll(".dsh-cl-reading-code pre[hidden]")) {
+				const { start, end } = readRange(pre);
+				if (start <= pos && pos < end) {
+					pre.hidden = false;
+					delete pre.parentElement.querySelector(".dsh-cl-reading-language").dataset.summary;
+					view.__point = null;
+				}
+			}
 			if (view.__point?.pos === pos && view.__point.src === src) return view.__point.value;
 			const fence = Array.from(view.querySelectorAll(READING_FENCE)).find((line) => {
 				const { start, end } = readRange(line);
@@ -2849,7 +3794,30 @@ window.__ModuleLoader__.load({
 			input.before(view, caret);
 			card.__dshClReading = view;
 			card.__dshClReadCaret = caret;
-			const controls = "[data-cl-link-start],[data-cl-task-offset]";
+			const controls = "[data-cl-link-start],[data-cl-task-offset],[data-cl-code-at]";
+			view.addEventListener("pointerdown", e => {
+				if (!e.target.closest("[data-cl-material],[data-cl-chapter]")) return;
+				e.preventDefault();
+				e.stopImmediatePropagation();
+			}, true);
+			view.addEventListener("click", e => {
+				const chapter = e.target.closest("[data-cl-chapter]");
+				if (chapter) {
+					e.preventDefault();
+					e.stopPropagation();
+					gotoDraft(card,input,Number(chapter.dataset.clChapter));
+					return;
+				}
+				const button = e.target.closest("[data-cl-material]");
+				if (!button) return;
+				e.preventDefault();
+				e.stopPropagation();
+				materialAction(card, input, button);
+			});
+			view.addEventListener("click", event => {
+				const badge = event.target.closest("[data-cl-code-at]");
+				if (event.detail === 0 && badge) activateReadingControl(card, input, badge);
+			});
 			const finishPointer = (e) => {
 				const press = view.__dragStart;
 				if (!press || e.pointerId !== press.id) return;
@@ -2932,7 +3900,7 @@ window.__ModuleLoader__.load({
 		}
 
 		function hasReadingMarkup(src) {
-			return /(?:^[ \t]*(?:#{1,6}\s|>|[-+*]\s|\d+[.)]\s|[~`]{3}|[-*_]{3}|\|)|[*_`~\[])/m.test(src);
+			return /(?:^[ \t]*(?:#{1,6}\s|>|[-+*]\s|\d+[.)]\s|[~`]{3}|:?-{3,}|[*_]{3}|\|)|[*_`~\[])/m.test(src);
 		}
 
 		// 一枚引用只占一个原文位置。按原生节点定位，正文里粘贴的 U+FFFC 不是引用。
@@ -2983,13 +3951,14 @@ window.__ModuleLoader__.load({
 			return i === refs.length;
 		}
 
-		function refreshReading(view, src, refs) {
+		function refreshReading(view, src, refs, items) {
 			const previous = view.__references;
-			if (view.__source === src && previous?.length === refs.length && refs.every((ref, i) => {
+			const key = JSON.stringify(items.map(({id,folded,more,name,start,end}) => [id,folded,more,name,start,end]));
+			if (view.__materials === key && view.__source === src && previous?.length === refs.length && refs.every((ref, i) => {
 				const old = previous[i];
 				return ref.start === old.start && ref.face === old.face && ref.label === old.label && ref.style === old.style;
 			})) return true;
-			const fragment = buildReadingSurface(src);
+			const fragment = items.length ? materialSurface(src, items) : buildReadingSurface(src);
 			if (refs.length && !placeReadingReferences(fragment, refs)) return false;
 			// 输入时会替换排版节点，保留未改变的代码和表格的横向阅读位置。
 			const blocks = "pre, .dsh-cl-reading-table";
@@ -3006,6 +3975,7 @@ window.__ModuleLoader__.load({
 				}
 			}
 			view.__source = src;
+			view.__materials = key;
 			view.__references = refs;
 			view.__token = view.__point = view.__fence = null;
 			return true;
@@ -3020,14 +3990,32 @@ window.__ModuleLoader__.load({
 				card.__dshClReadCaret?.remove();
 				card.__dshClReading = null;
 			}
-			if (!src || !input.isContentEditable || !input.classList.contains(HOST)
+			const state = input.__clMaterials;
+			let items = composition && state ? rebaseMaterials(state.items, state.text, src) : state?.items || [];
+			let chapters = chapterItems(input,src);
+			if (chapters.length && document.activeElement === input) {
+				const a = composition?.focus ?? card.__dshClCaret, b = composition?.focus ?? card.__dshClFocus;
+				if (a != null && b != null) {
+					chapters = input.__clChapters.items = chapters.filter(f => Math.max(a,b)<f.start || Math.min(a,b)>=f.end);
+				}
+			}
+			if (chapters.length) items = items.filter(m => !chapters.some(f => f.start <= m.start && f.end >= m.end))
+				.concat(chapters).sort((a,b) => a.start-b.start);
+			if ((card.__clLargePlain && !chapters.length) || !src || !input.isContentEditable || !input.classList.contains(HOST)
 				|| (menuOpen(card) && !card.querySelector("[data-trigger-menu]")) || (input.dataset.phase && input.dataset.phase !== "plain")
-				|| (!composition && !hasReadingMarkup(src))) { hideReading(card); return; }
+				|| (!items.length && !composition && !hasReadingMarkup(src))) { hideReading(card); return; }
 			const refs = src.includes(CHIP_CHAR) ? readingReferences(composition?.anchors || buildAnchors(input), composition?.filler) : [];
 			if (!refs) { hideReading(card); return; }
 			const view = card.__dshClReading || mountReading(card, input);
 			view.__input = input;
-			if (!refreshReading(view, src, refs)) { hideReading(card); return; }
+			if (document.activeElement === input) {
+				for (const item of items) {
+					if (item.folded && [composition?.focus ?? card.__dshClCaret, composition?.focus ?? card.__dshClFocus]
+						.some(n => item.start < n && n < item.end)) item.folded = false;
+				}
+			}
+			const visible = chapters.length ? refs.filter(ref => !chapters.some(f => f.start<=ref.start && ref.start<f.end)) : refs;
+			if (!refreshReading(view, src, visible, items)) { hideReading(card); return; }
 			const focused = document.activeElement === input;
 			let pos = composition ? composition.focus : card.__dshClCaret;
 			// 拖选期间焦点会短暂离开输入框。保持已展开的标记，直到松手交还选区。
@@ -3215,6 +4203,8 @@ window.__ModuleLoader__.load({
 			const input0 = card.querySelector(INPUT_SEL);
 			const ov0 = card.querySelector("." + LIVE);
 			if (!input0 || !ov0) return;
+			if (card.__clFocusMode) card.__clFocusMode.update(anchorsText(buildAnchors(input0)));
+			if (card.__clWriting && (card.__clWriting.input !== input0 || card.__clWriting.session !== materialSession())) card.__clWriting.close();
 			const composition = card.__dshClComposing;
 			if (composition && composition.input !== input0) {
 				clearCompositionPosition(card.__dshClComposing.input);
@@ -3270,16 +4260,9 @@ window.__ModuleLoader__.load({
 			}
 			const anchors = buildAnchors(input);
 			const src = anchorsText(anchors);
-			const lines = src.split("\n");
 			const caret = domOffsetOf(input, anchors, true);
 			const caretF = domOffsetOf(input, anchors, false);
 			card.__dshClFocus = caretF;
-			const cursorLine = caret == null ? -1 : src.slice(0, caret).split("\n").length - 1;
-
-			// 焦点行（v0.3.0）：选区覆盖行=源码形态，其余行=阅读形态；无焦点全阅读。
-			// states 上移到签名前（computeEditLines 需要；O(行数) 遍历，短路路径无感）。
-			const states = computeBlockStates(lines);
-			const editSet = computeEditLines(lines, caret, caretF, document.activeElement === input);
 
 			// 度量与主题（v0.2.17 上移到短路点之前：主题色是签名的组成部分）。
 			// v0.4.0 拆轻重段：轻段每键只读 color+padding（进签名），重段（度量全量
@@ -3319,6 +4302,30 @@ window.__ModuleLoader__.load({
 					document.body.style.setProperty("--dsh-cl-fallback-card-bg", cardBg);
 				}
 			}
+
+			const materials = trackMaterials(input, src);
+			// 长草稿不生成逐字定位的备用图层。无法映射时原生输入框直接接管，不隐藏任何原文。
+			card.__clLargePlain = !materials.items.length && src.length >= 30000;
+			if (materials.items.length || card.__clLargePlain) {
+				if (card.__dshClRowCache || !input.classList.contains("dsh-cl-native")) {
+					clearCodeFonts(input);
+					ov.replaceChildren();
+					card.__dshClRenderSig = "";
+					card.__dshClRowCache = null;
+				}
+				input.classList.add("dsh-cl-native");
+				card.__dshClSrc = src;
+				card.__dshClCaret = caret;
+				updateToolbarMarks(card, src, caret);
+				return;
+			}
+			const lines = src.split("\n");
+			const cursorLine = caret == null ? -1 : src.slice(0, caret).split("\n").length - 1;
+
+			// 焦点行（v0.3.0）：选区覆盖行=源码形态，其余行=阅读形态；无焦点全阅读。
+			// states 上移到签名前（computeEditLines 需要；O(行数) 遍历，短路路径无感）。
+			const states = computeBlockStates(lines);
+			const editSet = computeEditLines(lines, caret, caretF, document.activeElement === input);
 
 			// 原生节点字体须在测量之前确定。
 			const codeFontSig = markCodeFonts(input, anchors, states, lines);
@@ -3389,6 +4396,16 @@ window.__ModuleLoader__.load({
 		function updateToolbarMarks(card, src, caret) {
 			if (card.__dshClBtns && caret != null) {
 				const marks = decideActiveMarks(src, caret);
+				const focus = card.__dshClFocus ?? caret;
+				const { fence, inline, link } = editContext(src, Math.min(caret, focus), Math.max(caret, focus));
+				const applicable = kind => !fence && (!inline || kind === "code") && (!link || kind !== "link" && kind !== "block" && kind !== "list");
+				for (const container of [card.__dshClToolbar, card.__dshClFloat]) {
+					if (!container) continue;
+					for (const button of container.querySelectorAll("[data-format]")) {
+						const hide = !applicable(button.dataset.format);
+						if (button.hidden !== hide) button.hidden = hide;
+					}
+				}
 				for (const kind of FMT_KEYS) {
 					const btn = card.__dshClBtns[kind];
 					if (btn) btn.classList.toggle("dsh-cl-active", marks.indexOf(kind) !== -1);
@@ -3506,21 +4523,1101 @@ window.__ModuleLoader__.load({
 			else setTimeout(apply, edit.delay ?? 0);
 		}
 
+		// 解开选区外的标记时，只在本次编辑事务内扩大范围。提前改 DOM 选区会让
+		// 宿主把星号也记进撤销历史。节点版本不支持时仍可使用普通的范围替换。
+		function unwrapInEditor(input, act, snapshot) {
+			const editor = input.__lexicalEditor;
+			if (editor?._config?.namespace !== "dsh-composer" || editor._updating
+				|| editor.getRootElement?.() !== input || !editor.isEditable?.() || editor.isComposing?.()) return false;
+			const anchors = buildAnchors(input);
+			const range = rangeAtOffset(input, anchors, act.rangeStart);
+			const end = rangeAtOffset(input, anchors, act.rangeEnd);
+			if (!range || !end) return false;
+			range.setEnd(end.startContainer, end.startOffset);
+			const expected = snapshot.text.slice(act.rangeStart, act.rangeEnd);
+			if (expected.includes(CHIP_CHAR) || range.toString() !== expected) return false;
+			let written = false;
+			editor.update(() => {
+				const selection = editor._pendingEditorState?._selection;
+				if (!selection?.applyDOMRange || !selection.insertText || !selection.clone || !selection.getTextContent) return;
+				const probe = selection.clone();
+				probe.applyDOMRange(range);
+				if (probe.getTextContent() !== expected) return;
+				selection.applyDOMRange(range);
+				selection.insertText(act.insert);
+				written = true;
+			}, { discrete: true, tag: "paste" });
+			return written;
+		}
+
 		/** 工具栏格式动作执行（value/选区基于「投影文本」）。 */
+		// 在一次 Lexical 事务里替换涉及的段落。临时编号只在内存里用于跟踪引用，
+		// 每个编号必须恰好出现一次。未知节点、投影不一致或引用丢失时不写入。
+		function editStructure(card, input, snapshot, transform) {
+			const editor = input.__lexicalEditor;
+			if (!snapshot || !editor || editor._config?.namespace !== "dsh-composer" || editor._updating
+				|| editor.getRootElement?.() !== input || !editor.isEditable?.() || editor.isComposing?.()
+				|| card.__dshClComposing || menuOpen(card) || (input.dataset.phase && input.dataset.phase !== "plain")
+				|| anchorsText(buildAnchors(input)) !== snapshot.text) return false;
+			const klass = id => editor._nodes?.get(id)?.klass;
+			const Text = klass("text"), Paragraph = klass("paragraph"), Break = klass("linebreak");
+			if (!Text || !Paragraph || !Break) return false;
+			const refs = new Map();
+			const { text, start, end } = snapshot;
+			let index = 0xe000;
+			const source = text.replace(/\uFFFC/g, () => {
+				while (index <= 0xf8ff && text.includes(String.fromCharCode(index))) index++;
+				const id = String.fromCharCode(index++);
+				refs.set(id, null);
+				return id;
+			});
+			if (index > 0xf900) return false;
+			const edit = transform(source, start, end);
+			if (!edit || edit.text === source || edit.start < 0 || edit.end > edit.text.length || edit.end < edit.start) return false;
+			const ids = Array.from(refs.keys());
+			if (ids.length) {
+				const found = [...edit.text].filter(c => refs.has(c));
+				if (found.length !== refs.size || new Set(found).size !== refs.size) return false;
+			}
+			invalidateInputEdit(card);
+			input.focus({ preventScroll:true });
+			let applied = false;
+			editor.update(() => {
+				const state = editor._pendingEditorState;
+				const root = state?._nodeMap.get("root");
+				if (!root || typeof root.splice !== "function" || typeof Paragraph.prototype.select !== "function") return;
+				const blocks = root.getChildren();
+				let next = 0;
+				const parts = [];
+				for (const block of blocks) {
+					if (block.getType() !== "paragraph") return;
+					let value = "";
+					for (const child of block.getChildren()) {
+						const type = child.getType();
+						if (type === "text" || type === "linebreak" || type === "text-ref") value += child.getTextContent();
+						else if (type === "reference-chip" && next < ids.length) {
+							const id = ids[next++];
+							refs.set(id, child);
+							value += id;
+						} else return;
+					}
+					parts.push(value);
+				}
+				if (parts.join("\n") !== source || next !== ids.length) return;
+				let head = 0, tail = parts.length, left = 0, right = edit.text.length;
+				while (head + 1 < tail && left + parts[head].length < edit.start
+					&& edit.text.startsWith(parts[head] + "\n", left)) left += parts[head++].length + 1;
+				while (tail > head + 1 && right - parts[tail - 1].length > edit.end
+					&& edit.text.endsWith("\n" + parts[tail - 1], right)) right -= parts[--tail].length + 1;
+				const paragraph = new Paragraph();
+				const nodes = [];
+				const changed = edit.text.slice(left, right);
+				let from = 0;
+				for (let i = 0; i <= changed.length; i++) {
+					const char = changed[i];
+					if (i < changed.length && char !== "\n" && !refs.has(char)) continue;
+					if (i > from) nodes.push(new Text(changed.slice(from, i)));
+					if (char === "\n") nodes.push(new Break());
+					else if (refs.has(char)) nodes.push(refs.get(char));
+					from = i + 1;
+				}
+				paragraph.append(...nodes);
+				root.splice(head, tail - head, [paragraph]);
+				const selection = paragraph.select(0, 0);
+				const setPoint = (point, pos) => {
+					let n = left;
+					for (const [i, node] of nodes.entries()) {
+						if (node.getType() === "text") {
+							const len = node.getTextContentSize();
+							if (pos <= n + len) return point.set(node.getKey(), pos - n, "text");
+							n += len;
+						} else if (pos === n++) return point.set(paragraph.getKey(), i, "element");
+					}
+					point.set(paragraph.getKey(), nodes.length, "element");
+				};
+				setPoint(selection.anchor, edit.start);
+				setPoint(selection.focus, edit.end);
+				applied = true;
+			}, { discrete:true, tag:"paste" });
+			return applied;
+		}
+
+		function handleListKey(e, card, input, snapshot) {
+			if (e.defaultPrevented || e.metaKey || e.ctrlKey || !snapshot) return false;
+			const { text, start, end } = snapshot;
+			let action;
+			if (e.altKey && !e.shiftKey && !/Mac|iPhone|iPad/.test(navigator.platform)) {
+				if (e.key === "ArrowUp") action = "up";
+				if (e.key === "ArrowDown") action = "down";
+			} else if (!e.altKey) {
+				if (e.key === "Enter") action = e.shiftKey ? "split" : "continue";
+				if (e.key === "Backspace" || e.key === "Delete") action = "delete";
+				if (e.key === "Tab" && start === end) {
+					const line = text.slice(0, start).split("\n").pop();
+					if (/^[ \t]*(?:(?:[-+*]|\d+[.)])[ \t]+(?:\[[ xX]\][ \t]*)?)?$/.test(line)) {
+						action = e.shiftKey ? "outdent" : "indent";
+					}
+				}
+			}
+			if (!action) return false;
+			const transform = (src, a, b) => listChange(src, a, b, action);
+			if (!transform(text, start, end)) return false;
+			if (!editStructure(card, input, snapshot, transform)) {
+				if (action === "delete") return false;
+				toast(card, "无法安全调整这组条目，草稿未改动");
+			}
+			return true;
+		}
+
+		function editContext(text, start, end) {
+			const lines = text.split("\n");
+			const [first, last] = lineSpan(text, start, end);
+			const fence = scanCodeBlocks(lines).find(b => b.start <= last && (b.end ?? Infinity) >= first);
+			if (fence) return { fence, code:codeAt(text, start) };
+			const row = lines[first], offset = rowOffset(lines, first);
+			const token = first === last && readingInlineTokens(row, true).find(t =>
+				(t.type === "link" || t.type === "code") && t.start + offset <= start && end <= t.end + offset);
+			const link = token?.type === "link" && { ...token, start:token.start + offset, end:token.end + offset };
+			return { link, inline:token?.type === "code", list:!!listRow(row) };
+		}
+
+		function clearChange(text, start, end) {
+			if (start === end) return null;
+			for (const kind of ["bold", "italic", "strike", "code"]) {
+				const layer = unwrapSelection(text, start, end, kind);
+				if (layer) {
+					start = Math.min(start, layer.rangeStart);
+					end = Math.max(end, layer.rangeEnd);
+				}
+			}
+			const link = editContext(text, start, end).link;
+			if (link && start === link.start + 1 && end === start + link.label.length) {
+				start = link.start;
+				end = link.end;
+			}
+			return replaceSpan(text, start, end, plainDraft(text.slice(start, end), false));
+		}
+
+		// 菜单里的复制是显式纯文本导出。原生 Ctrl/Cmd+C、剪切和引用剪贴板完全由 DSH 管理。
+		function currentTable(input, snapshot) {
+			if (!snapshot) return null;
+			const {text,start,end} = snapshot;
+			const table = tableAt(text,start);
+			if (!table || table.invalid) return table;
+			if (input.__clMaterials?.items.some(item => item.start < table.end && item.end > table.start)) return null;
+			if (text.slice(table.start,table.end).includes(CHIP_CHAR)) return { references:true };
+			const cell = table.rows[table.row][table.col];
+			return start !== end && (table.separator || start < cell.left || end > cell.right) ? null : table;
+		}
+
+		function tableTab(card,input,snapshot,back) {
+			if (sourceModeEnabled()) return false;
+			const table = currentTable(input,snapshot);
+			if (!table) return false;
+			if (table.invalid || table.references) {
+				toast(card,table.invalid ? "第 " + table.invalid + " 行列数不符，请先核对源码" : "请先将引用移出表格");
+				return true;
+			}
+			const {text,start} = snapshot;
+			const action = back ? "prev" : "next";
+			const edit = tableChange(text,start,action);
+			if (!edit) return false;
+			if (edit.exit && !table.start) {
+				card.__dshClToolbar.querySelector('[data-cl="more"]').focus({preventScroll:true});
+				toast(card,"已退出表格，焦点在工具栏「更多」");
+			} else if (edit.exit || edit.move) setSelectionByOffset(input,edit.start,edit.start);
+			else if (!editStructure(card,input,snapshot,src => tableChange(src,start,action))) toast(card,"无法新增表格行，原文已保留");
+			return true;
+		}
+
+		// 用对话框显示纯文本，剪贴板里的 HTML 和单元格内容永不作为界面代码执行。
+		function tableDialog(card,input,snapshot,{title,detail,preview,accept,apply,original}) {
+			const session = materialSession();
+			const dialog = document.createElement("dialog");
+			dialog.className = "dsh-cl-link-editor dsh-cl-material-editor dsh-cl-table-dialog";
+			dialog.setAttribute("aria-label",title);
+			const heading = document.createElement("h3"), message = document.createElement("p");
+			heading.textContent = title;
+			message.textContent = detail;
+			dialog.append(heading,message);
+			if (preview) {
+				const pre = document.createElement("pre");
+				pre.textContent = preview.length > 3000 ? preview.slice(0,3000) + "\n…（预览仅显示开头）" : preview;
+				dialog.append(pre);
+			}
+			const footer = document.createElement("footer");
+			let chosen;
+			const option = (label,fn) => {
+				const btn = document.createElement("button");
+				btn.type = "button";
+				btn.textContent = label;
+				btn.onclick = () => { chosen = fn; dialog.close(); };
+				footer.append(btn);
+			};
+			option("取消");
+			if (original) option("保留原文",original);
+			if (apply) option(accept,apply);
+			dialog.append(footer);
+			dialog.addEventListener("close",() => {
+				dialog.remove();
+				if (card.__clMaterialDialog !== dialog) return;
+				card.__clMaterialDialog = null;
+				if (!input.isConnected || !card.contains(input) || materialSession() !== session ||
+					anchorsText(buildAnchors(input)) !== snapshot.text || card.__dshClComposing) {
+					toast(card,"草稿已变化，未执行操作");
+					return;
+				}
+				input.focus({preventScroll:true});
+				setSelectionByOffset(input,snapshot.start,snapshot.end);
+				if (chosen) chosen();
+				render(card);
+			},{once:true});
+			card.__clMaterialDialog = dialog;
+			document.body.append(dialog);
+			dialog.showModal();
+		}
+
+		function pasteSheet(card,input,snapshot,raw,sheet) {
+			const insert = (value,convert) => {
+				const {text,start,end} = snapshot;
+				let offset = 0;
+				if (convert) {
+					const before = start && text[start-1] !== "\n" ? "\n" : "";
+					const after = end < text.length && !/^[\r\n]/.test(text.slice(end)) ? "\n" : "";
+					offset = before.length + readingTableCells({text:value.split("\n",1)[0],start:0})[0].start;
+					value = before + value + after;
+				}
+				if (!editStructure(card,input,snapshot,(src,a,b) => {
+					const edit = replaceSpan(src,a,b,value);
+					if (convert) edit.start = edit.end = a + offset;
+					return edit;
+				})) toast(card,"无法安全粘贴，请用无格式粘贴保留原文");
+				render(card);
+			};
+			if (sheet.markdown && !sheet.ask) { insert(sheet.markdown,true); return; }
+			tableDialog(card,input,snapshot,{
+				title:"粘贴电子表格", detail:sheet.warning || "检测到制表符分列的文字，转换后第一行用作表头。",
+				preview:sheet.markdown || raw, accept:"转为表格",
+				apply:sheet.markdown ? () => insert(sheet.markdown,true) : null,
+				original:raw ? () => insert(raw,false) : null,
+			});
+		}
+
+		function tableValues(table) {
+			return table.rows.map(row => row.map(cell => decodeCell(plainInline(cell.text,true))));
+		}
+
+		async function copySheet(card,table) {
+			const values = tableValues(table);
+			const text = sheetText(values);
+			// 兼顾纯文本编辑器和支持 HTML 的电子表格。每格按文本写入，避免丢掉前导零。
+			try {
+				if (typeof ClipboardItem !== "undefined" && navigator.clipboard.write) {
+					const html = document.createElement("table");
+					for (const row of values) {
+						const tr = html.insertRow();
+						for (const value of row) {
+							const td = tr.insertCell();
+							td.setAttribute("style","mso-number-format:'\\@';white-space:pre-wrap");
+							value.split("\n").forEach((line,i) => {
+								if (i) {
+									const br = document.createElement("br");
+									br.setAttribute("style","mso-data-placement:same-cell");
+									td.append(br);
+								}
+								for (const part of line.split(/( +)/)) {
+									if (part.startsWith(" ")) {
+										const span = document.createElement("span");
+										span.setAttribute("style","mso-spacerun:yes");
+										span.textContent = "\u00a0".repeat(part.length);
+										td.append(span);
+									} else if (part) td.append(document.createTextNode(part));
+								}
+							});
+						}
+					}
+					await navigator.clipboard.write([new ClipboardItem({
+						"text/plain":new Blob([text],{type:"text/plain"}),
+						"text/html":new Blob([html.outerHTML],{type:"text/html"}),
+					})]);
+					toast(card,"已复制表格，可粘贴到 Excel");
+					return;
+				}
+			} catch { /* 部分宿主不支持多格式剪贴板，继续尝试制表符文本。 */ }
+			try {
+				await navigator.clipboard.writeText(text);
+				toast(card,"已复制分列文本，粘贴前请将目标单元格设为文本");
+			} catch { toast(card,"请允许浏览器写入剪贴板"); }
+		}
+
+
+		async function copyDraftText(card, input, value, offset, visible = false) {
+			const raw = value;
+			if (visible) value = plainDraft(value, true);
+			if (value.includes(CHIP_CHAR)) {
+				const refs = readingReferences(buildAnchors(input));
+				const labels = refs?.filter(ref => ref.start >= offset && ref.start < offset + raw.length);
+				let index = 0;
+				value = value.replace(/\uFFFC/g, s => labels?.[index++]?.label || s);
+				if (value.includes(CHIP_CHAR)) { toast(card, "请使用系统复制以保留原生引用"); return; }
+			}
+			try {
+				await navigator.clipboard.writeText(value);
+				toast(card, "已复制到剪贴板");
+			} catch { toast(card, "浏览器未允许写入剪贴板，请检查复制权限"); }
+		}
+
+		function materialDialog(card, title, fields, save) {
+			const before = draftSelection(card.querySelector(INPUT_SEL));
+			card.__clMaterialDialog?.close();
+			const dialog = document.createElement("dialog");
+			dialog.className = "dsh-cl-link-editor dsh-cl-material-editor";
+			dialog.setAttribute("aria-label", title);
+			dialog.innerHTML = '<form><h3></h3><footer><button type="button">取消</button><button type="submit">保存</button></footer></form>';
+			const form = dialog.firstElementChild;
+			form.querySelector("h3").textContent = title;
+			const values = {};
+			for (const [key,labelText,type,value] of fields) {
+				const label = document.createElement("label");
+				label.textContent = labelText;
+				const control = values[key] = document.createElement(type === "textarea" ? "textarea" : "input");
+				control.name = key;
+				if (type === "textarea") control.rows = 10;
+				else control.type = type;
+				if (type === "checkbox") control.checked = value;
+				else control.value = value;
+				if (type === "text") control.maxLength = 80;
+				if (type === "number") { control.min = 1; control.max = Number.MAX_SAFE_INTEGER; control.required = true; }
+				label.append(control);
+				form.lastElementChild.before(label);
+			}
+			form.querySelector('[type="button"]').onclick = () => dialog.close();
+			form.onsubmit = event => {
+				event.preventDefault();
+				if (save(values)) dialog.close();
+			};
+			dialog.addEventListener("close", () => {
+				if (card.__clMaterialDialog === dialog) card.__clMaterialDialog = null;
+				dialog.remove();
+				const input = card.querySelector(INPUT_SEL);
+				// 原生对话框关闭后浏览器可能只恢复焦点，未恢复编辑器选区。
+				if (input && document.activeElement === input && !draftSelection(input)) {
+					const text = anchorsText(buildAnchors(input));
+					if (before?.text === text) setSelectionByOffset(input,before.start,before.end);
+					else setSelectionByOffset(input,text.length,text.length);
+				}
+				render(card);
+			});
+			card.__clMaterialDialog = dialog;
+			document.body.append(dialog);
+			dialog.showModal();
+		}
+
+		function materialSettings(card) {
+			let prefs;
+			try { prefs = JSON.parse(localStorage.getItem(PREFS_KEY)); } catch {}
+			const {enabled,lines,chars} = materialLimits(prefs || {});
+			materialDialog(card,"长材料设置",[
+				["enabled","自动收起新粘贴的材料","checkbox",enabled],
+				["lines","达到以下行数","number",lines],
+				["chars","或达到以下字符数","number",chars],
+			], fields => {
+				setPrefs({ autoFold:fields.enabled.checked, foldLines:fields.lines.valueAsNumber, foldChars:fields.chars.valueAsNumber });
+				return true;
+			});
+		}
+
+		function materialAction(card, input, button) {
+			const state = input.__clMaterials;
+			const id = Number(button.closest("[data-cl-material-id]").dataset.clMaterialId);
+			const item = state?.items.find(m => m.id === id);
+			if (!item || card.__dshClComposing) return;
+			const { start, end } = item;
+			const text = state.text;
+			const valid = () => input.isConnected && input.isContentEditable && input.__clMaterials === state
+				&& state.session === materialSession() && state.items.includes(item) && state.text === text
+				&& anchorsText(buildAnchors(input)) === text;
+			if (!valid()) { render(card); return; }
+			const action = button.dataset.clMaterial;
+			const value = text.slice(start,end);
+			const replace = (newText, next) => {
+				if (!valid() || newText.includes(CHIP_CHAR)) { toast(card,"材料位置已变化或包含引用，请核对原文"); return false; }
+				if (value !== newText) {
+					const snapshot = { text, start, end };
+					if (!editStructure(card,input,snapshot,src => replaceSpan(src,start,end,newText))) {
+						toast(card,"未修改材料，请先检查原文与引用");
+						return false;
+					}
+					const updated = text.slice(0,start) + newText + text.slice(end);
+					if (anchorsText(buildAnchors(input)) !== updated) { render(card); return true; }
+					commitMaterials(state, updated, snapshot, newText ? { ...next, end:start+newText.length, more:false } : null);
+				} else {
+					Object.assign(item, next, { more:false });
+					rememberMaterials(state);
+				}
+				render(card);
+				return true;
+			};
+			if (action === "copy") { copyDraftText(card,input,value,start); return; }
+			if (action === "edit") {
+				materialDialog(card,"编辑材料",[
+					["name","材料名称（仅本页显示）","text",item.name],
+					["body","发送的正文","textarea",value],
+				], ({name,body}) => {
+					const unchanged = body.value === value.replace(/\r\n?/g,"\n");
+					if (body.value.includes(CHIP_CHAR)) {
+						body.setCustomValidity("请勿在材料中插入引用占位符");
+						body.oninput = () => body.setCustomValidity("");
+						body.reportValidity();
+						return false;
+					}
+					card.__clMaterialDialog.close();
+					const current = unchanged ? value : body.value;
+					const next = unchanged ? item : { start,id,folded:item.folded,...materialFormats(current,"") };
+					const ok = replace(current,{ ...next, name:name.value.trim() });
+					if (ok) {
+						input.focus({ preventScroll:true });
+						setSelectionByOffset(input,start + current.length,start + current.length);
+					}
+					return ok;
+				});
+				return;
+			}
+			if (action === "more") item.more = !item.more;
+			else if (action === "fold") {
+				item.folded = !item.folded;
+				if (item.folded) { input.focus({preventScroll:true}); setSelectionByOffset(input,end,end); }
+			} else if (action === "body") state.items = state.items.filter(m => m !== item);
+			else if (action === "remove") { replace("",null); return; }
+			else {
+				const formatted = materialFormat(item, action);
+				if (action === "table" && item.tableWarning) {
+					tableDialog(card,input,{text,start:end,end},{title:"转换为表格",detail:item.tableWarning,
+						preview:formatted,accept:"转为表格",apply:() => replace(formatted,item),
+						original:() => replace(item.raw,item)});
+				} else if (formatted != null) replace(formatted,item);
+				return;
+			}
+			rememberMaterials(state);
+			render(card);
+		}
+
+		// 专注模式仅改变宿主输入卡父容器的布局。原编辑器始终留在原 DOM 和撤销栈中。
+		function writingButton(label, action) {
+			const button = document.createElement("button");
+			button.type = "button";
+			button.textContent = label;
+			bindToolbarButton(button, action);
+			return button;
+		}
+
+		function toggleFocus(card,input) {
+			if (card.__clFocusMode) { card.__clFocusMode.close(); return; }
+			const host = card.parentElement, scroll = card.querySelector(SCROLL_SEL);
+			if (!host || !scroll) return;
+			const session = materialSession(), old = draftSelection(input), top = scroll.scrollTop;
+			const bar = document.createElement("div");
+			bar.className = "dsh-cl-focusbar";
+			const count = document.createElement("span");
+			const width = document.createElement("select");
+			width.setAttribute("aria-label","专注宽度");
+			for (const [w,label] of [[660,"窄"],[900,"中"],[1160,"宽"]]) width.add(new Option(label,w));
+			width.value = String(inputPrefs().focusWidth || 900);
+			if (!width.value) width.value = "900";
+			const resize = () => {
+				host.style.setProperty("--cl-writing-width",width.value+"px");
+				card.__dshClToolbar.style.width = card.offsetWidth+"px";
+				card.__dshClRenderSig = "";
+				render(card);
+			};
+			const mode = card.__clFocusMode = {
+				close(detached=false) {
+					if (card.__clFocusMode !== mode) return;
+					card.__clFocusMode = null;
+					bar.remove();
+					host.classList.remove("dsh-cl-focus-host");
+					host.style.removeProperty("--cl-writing-width");
+					if (detached || !input.isConnected || session !== materialSession()) return;
+					card.__dshClToolbar.style.width = card.offsetWidth+"px";
+					card.__dshClRenderSig = "";
+					const selection = draftSelection(input);
+					input.focus({preventScroll:true});
+					render(card);
+					if (old && sameDraftSelection(old,selection)) scroll.scrollTop = top;
+				},
+				update(text) {
+					if (session !== materialSession() || !host.contains(input)) return mode.close(true);
+					if (mode.text === text) return;
+					mode.text = text;
+					const {lines,chars} = materialStats(text);
+					count.textContent = chars+" 字符 · "+lines+" 行";
+				}
+			};
+			width.onchange = () => { setPrefs({focusWidth:Number(width.value)}); resize(); };
+			bar.append(count,width,writingButton("退出专注",mode.close));
+			host.classList.add("dsh-cl-focus-host");
+			host.prepend(bar);
+			input.focus({preventScroll:true});
+			resize();
+		}
+
+		function writingPreferences(card) {
+			const prefs = {...writingDefaults,...inputPrefs()};
+			const labels = [
+				["floatBar","选中时另显示浮动工具栏"],["sourceMode","直接编辑 Markdown 源码"],
+				["nativeEnter","Enter 与 Shift+Enter 交给 DSH（不自动续行）"],
+				["nativeTab","Tab 与 Shift+Tab 交给 DSH（不缩进或换格）"],
+				["plainPaste","粘贴时保留原文格式（不自动转换）"],["autoFold","自动收起长材料"],
+				["foldLines","达到以下行数"],["foldChars","或达到以下字符数"],
+			];
+			materialDialog(card,"输入偏好",labels.map(([key,label]) =>
+				[key,label,typeof writingDefaults[key] === "boolean" ? "checkbox" : "number",prefs[key]]), fields => {
+				const patch = {};
+				for (const [key] of labels) patch[key] = fields[key].type === "checkbox" ? fields[key].checked : fields[key].valueAsNumber;
+				if (reset) patch.focusWidth = writingDefaults.focusWidth;
+				setPrefs(patch);
+				for (const [key,name] of [["sourceMode","srcmode"],["floatBar","floatbar"]]) {
+					const btn = card.__dshClToolbar.querySelector('[data-cl="'+name+'"]');
+					btn.classList.toggle("dsh-cl-active",patch[key]);
+					btn.setAttribute("aria-pressed",String(patch[key]));
+				}
+				if (!patch.floatBar) card.__dshClFloat?.classList.remove("dsh-cl-float-on");
+				if (reset && card.__clFocusMode) {
+					const width = card.parentElement.querySelector(".dsh-cl-focusbar select");
+					width.value = String(patch.focusWidth);
+					width.onchange();
+				}
+				return true;
+			});
+			const form = card.__clMaterialDialog.querySelector("form");
+			form.classList.add("dsh-cl-prefs");
+			let reset = false;
+			form.querySelector("footer").prepend(writingButton("恢复默认设置",() => {
+				reset = true;
+				for (const [key] of labels) {
+					const field = form.elements.namedItem(key);
+					if (field.type === "checkbox") field.checked = writingDefaults[key];
+					else field.value = writingDefaults[key];
+				}
+			}));
+		}
+
+		function unfoldAt(input,start,end) {
+			const folds = input.__clChapters;
+			if (folds) folds.items = folds.items.filter(f => end < f.start || start >= f.end);
+			for (const item of input.__clMaterials?.items || []) {
+				if (item.start < end && start < item.end) item.folded = false;
+			}
+		}
+
+		function gotoDraft(card,input,start,end=start) {
+			unfoldAt(input,start,end);
+			input.focus({preventScroll:true});
+			setSelectionByOffset(input,start,end);
+			render(card);
+			// 选区没有模拟光标。按排版层或原文的实际范围滚动，避免带动对话。
+			const view = card.__dshClReading;
+			const scroll = card.querySelector(SCROLL_SEL);
+			const point = !view?.hidden && view && readingPointForOffset(view,start);
+			const rect = point ? readingCaretRect(point) : window.getSelection()?.rangeCount && window.getSelection().getRangeAt(0).getBoundingClientRect();
+			if (scroll && rect?.height) {
+				const box = scroll.getBoundingClientRect();
+				if (rect.top < box.top || rect.bottom > box.bottom) scroll.scrollTop += rect.top-box.top-box.height/3;
+			}
+		}
+
+		function chapterItems(input,text) {
+			const state = input.__clChapters;
+			if (!state) return [];
+			if (state.session !== materialSession()) { input.__clChapters = null; return []; }
+			if (state.text !== text) {
+				state.items = rebaseMaterials(state.items,state.text,text);
+				state.text = text;
+			}
+			return state.items;
+		}
+
+		function outlineTools(ui) {
+			const {input,card,text,panel,close,valid} = ui;
+			const headings = draftOutline(text);
+			if (!headings.length) { panel.append("用 # 加空格创建标题。"); return; }
+			for (const h of headings) {
+				const row = document.createElement("div");
+				row.className = "dsh-cl-outline-row";
+				row.style.paddingInlineStart = (h.level-1)*10+"px";
+				const jump = writingButton(h.line+" · "+(h.title || "无标题"),() => {
+					if (valid()) { close(); gotoDraft(card,input,h.at); }
+				});
+				jump.title = "第 "+h.line+" 行 · "+h.level+" 级标题";
+				row.append(jump);
+				if (h.end > h.body) {
+					const folded = chapterItems(input,text).some(f => f.start === h.body);
+					const fold = writingButton(folded ? "展开" : "折叠",() => {
+						if (!valid()) return;
+						close();
+						gotoDraft(card,input,h.at);
+						const items = chapterItems(input,text).filter(f => f.end <= h.body || f.start >= h.end);
+						if (!folded) items.push({start:h.body,end:h.end,id:"chapter-"+h.body,chapter:true,folded:true});
+						input.__clChapters = {session:materialSession(),text,items};
+						render(card);
+					});
+					fold.disabled = sourceModeEnabled() || (input.__clMaterials?.items || []).some(m =>
+						(m.start < h.body && h.body < m.end) || (m.start < h.end && h.end < m.end));
+					if (fold.disabled) fold.title = "请先切回排版视图，或将跨越章节边界的材料转为正文";
+					row.append(fold);
+				}
+				panel.append(row);
+			}
+		}
+
+		function searchTools(ui,selection) {
+			const {card,input,panel,close,valid} = ui;
+			const field = label => {
+				const el = document.createElement("input");
+				el.type = "text";
+				el.placeholder = label;
+				el.setAttribute("aria-label",label);
+				panel.append(el);
+				return el;
+			};
+			const query = field("查找文字"), replacement = field("替换为");
+			const selected = ui.text.slice(selection.start,selection.end);
+			if (!/[\r\n]/.test(selected) && !selected.includes(CHIP_CHAR)) query.value = selected;
+			const count = document.createElement("small");
+			count.setAttribute("role","status");
+			const context = document.createElement("span");
+			context.className = "dsh-cl-hit";
+			const showHit = () => {
+				const pos = ui.hits[ui.index];
+				if (pos == null) { context.textContent = ""; return; }
+				const q = query.value;
+				context.textContent = ui.text.slice(Math.max(0,pos-20),pos).split("\n").pop()+"【"+
+					(q.length>40?q.slice(0,40)+"…":q)+"】"+ui.text.slice(pos+q.length,pos+q.length+20).split("\n")[0];
+			};
+			const actions = document.createElement("div");
+			actions.className = "dsh-cl-write-actions";
+			const refresh = (from=selection.start) => {
+				ui.hits = findInDraft(ui.text,query.value);
+				ui.index = ui.hits.findIndex(n => n >= from);
+				if (ui.index < 0 && ui.hits.length) ui.index = 0;
+				count.textContent = ui.hits.length ? (ui.index+1)+" / "+ui.hits.length : query.value ? "没有匹配项" : "仅查找当前草稿，跳过原生引用";
+				for (const b of actions.children) b.disabled = !ui.hits.length;
+				showHit();
+			};
+			const move = step => {
+				if (!valid() || !ui.hits.length) return;
+				ui.index = (ui.index+step+ui.hits.length)%ui.hits.length;
+				const start = ui.hits[ui.index];
+				count.textContent = (ui.index+1)+" / "+ui.hits.length;
+				showHit();
+				gotoDraft(card,input,start,start+query.value.length);
+			};
+			const replace = all => {
+				if (!valid() || !ui.hits.length) return;
+				const value = replacement.value, q = query.value;
+				if (value === q || value.includes(CHIP_CHAR)) { count.textContent = "替换内容相同或包含引用标记"; return; }
+				const hits = all ? ui.hits : [ui.hits[ui.index]];
+				const snapshot = draftSelection(input) || {text:ui.text,start:selection.start,end:selection.end};
+				const apply = () => {
+					if (!valid()) return;
+					unfoldAt(input,hits[0],hits[hits.length-1]+q.length);
+					if (!editStructure(card,input,snapshot,src => replaceDraftHits(src,hits,q,value))) {
+						count.textContent = "未修改，请核对原生引用和当前选区";
+						return;
+					}
+					ui.text = anchorsText(buildAnchors(input));
+					refresh(hits[0]+value.length);
+					render(card);
+					if (all) close();
+				};
+				if (!all) { apply(); return; }
+				const sample = hits.slice(0,24).map(n => {
+					const left = ui.text.slice(Math.max(0,n-18),n).split("\n").pop();
+					const right = ui.text.slice(n+q.length,n+q.length+18).split("\n")[0];
+					return left+"【"+q+"】"+right+"\n→ "+left+"【"+value+"】"+right;
+				});
+				tableDialog(card,input,snapshot,{title:"预览全部替换",detail:"共 "+hits.length+" 处，原生引用保持不变。"+(hits.length>24?"仅预览前 24 处。":""),
+					preview:sample.join("\n\n"),accept:"全部替换",apply});
+			};
+			actions.append(writingButton("上一处",()=>move(-1)),writingButton("下一处",()=>move(1)),
+				writingButton("替换本处",()=>replace(false)),writingButton("预览全部替换",()=>replace(true)));
+			panel.append(count,context,actions);
+			query.oninput = () => refresh();
+			query.onkeydown = e => {
+				if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); move(e.shiftKey?-1:0); }
+			};
+			refresh();
+			query.focus();
+			query.select();
+		}
+
+		// 只由「发送前检查」调用。没有发送钩子、后台扫描或自动修复。
+		function inspectDraft(text, references=[], previous=[]) {
+			const lines = readingLines(text), issues = [];
+			const report = (kind,line,start,end,reason) => issues.push({kind,line:line+1,start,end,reason});
+			const fences = new Map(scanCodeBlocks(lines.map(l=>l.text)).map(b=>[b.start,b]));
+			const paragraphs = new Map();
+			let paragraph = -1, width = 0;
+			const finish = i => {
+				if (paragraph < 0) return;
+				const a = lines[paragraph].start, b = lines[i-1].end;
+				const value = text.slice(a,b);
+				if (value.length >= 120 && !value.includes(CHIP_CHAR) && Array.from(value).length >= 120) {
+					if (paragraphs.has(value)) report("repeat",paragraph,a,b,"与第 "+paragraphs.get(value)+" 行开始的长段落完全相同");
+					else paragraphs.set(value,paragraph+1);
+				}
+				paragraph = -1;
+			};
+			for (let i=0; i<lines.length; i++) {
+				const line = lines[i], value = line.text;
+				const block = fences.get(i);
+				if (block) {
+					finish(i);
+					width = 0;
+					if (block.end == null) report("fence",i,line.start,line.end,"代码块缺少结束标记 "+block.fence.marker);
+					i = block.end ?? lines.length-1;
+					continue;
+				}
+				const kind = readingBlockKind(value);
+				const cells = !kind && value.includes("|") && readingTableCells(line);
+				if (!cells) width = 0;
+				else if (!width) {
+					const divider = lines[i+1] && readingTableCells(lines[i+1]);
+					if (divider?.length && divider.every(c=>/^:?-{3,}:?$/.test(c.text))) width = cells.length;
+				} else if (cells.length !== width) {
+					report("columns",i,line.start,line.end,"表头有 "+width+" 列，这一行有 "+cells.length+" 列");
+				}
+				if (kind || width) finish(i);
+				else if (paragraph < 0) paragraph = i;
+				const ticks = value.includes("\x60") && readingBackticks(value);
+				let skip = 0;
+				for (const m of value.matchAll(/[\x60]+|\{\{[^{}\r\n]{1,80}\}\}|\[待填写\]/g)) {
+					if (m.index < skip || value[m.index-1] === "\\") continue;
+					if (m[0][0] === "\x60") {
+						const end = ticks.get(m.index);
+						if (end != null) skip = end + m[0].length;
+					} else if (!m[0].includes(CHIP_CHAR)) {
+						report("placeholder",i,line.start+m.index,line.start+m.index+m[0].length,m[0]+" 还未填写");
+					}
+				}
+			}
+			finish(lines.length);
+			for (const ref of references) {
+				if (text[ref.start] !== CHIP_CHAR) continue;
+				const prior = previous.find(p=>p.start === ref.start);
+				if (!ref.invalid && (!prior || prior.target === ref.target)) continue;
+				const line = lines.findIndex(l=>l.end >= ref.start);
+				report("reference",line,ref.start,ref.start+1,ref.invalid ? "DSH 已标记此引用不可用" : "原生引用与上次核对的目标不同");
+			}
+			return issues.sort((a,b)=>a.start-b.start);
+		}
+
+		function nativeRecords(input) {
+			const refs = readingReferences(buildAnchors(input));
+			if (!refs?.length) return [];
+			const state = input.__lexicalEditor?.getEditorState?.();
+			if (!state?.read) return [];
+			const records = [];
+			state.read(() => {
+				const root = state._nodeMap.get("root");
+				for (const block of root.getChildren()) for (const child of block.getChildren()) {
+					if (child.getType() !== "reference-chip") continue;
+					const data = child.exportJSON();
+					const ref = refs[records.length];
+					if (!ref || typeof data.ref !== "string") return;
+					records.push({start:ref.start,target:data.ref,invalid:data.invalid === true});
+				}
+			});
+			return records.length === refs.length ? records : [];
+		}
+
+		function reviewTools(ui) {
+			const {card,input,text,panel,valid,close} = ui;
+			try {
+				const refs = nativeRecords(input);
+				const previous = input.__clReview;
+				const same = previous && previous.session === ui.session && previous.stamp === draftStamp(text);
+				const state = input.__clReview = same ? previous : {
+					session:ui.session,stamp:draftStamp(text),refs,ignored:new Set(),
+				};
+				const issues = inspectDraft(text,refs,state.refs);
+				const list = document.createElement("div");
+				panel.append(list);
+				const draw = () => {
+					list.replaceChildren();
+					const visible = issues.filter(item => !state.ignored.has(item.kind+item.start));
+					const label = document.createElement("small");
+					label.textContent = visible.length+" 项提醒 · 仅供核对，不影响发送";
+					list.append(label);
+					for (const item of visible) {
+						const row = document.createElement("div");
+						row.className = "dsh-cl-outline-row";
+						row.append(writingButton("第 "+item.line+" 行 · "+item.reason,() => {
+							if (!valid()) return;
+							close();
+							gotoDraft(card,input,item.start,item.end);
+						}),writingButton("忽略",() => { state.ignored.add(item.kind+item.start); draw(); }));
+						list.append(row);
+					}
+					if (state.ignored.size) list.append(writingButton("恢复已忽略项",()=>{ state.ignored.clear(); draw(); }));
+				};
+				draw();
+			} catch {
+				panel.append("这次无法完成核对，草稿未改动。仍可继续编辑和发送。");
+			}
+		}
+
+		function writingPanel(card,input,selection,kind) {
+			card.__clWriting?.close();
+			const panel = document.createElement("section");
+			const title = {outline:"文档大纲",find:"查找替换",review:"发送前检查"}[kind];
+			panel.className = "dsh-cl-writing";
+			panel.setAttribute("aria-label",title);
+			panel.setAttribute("role","region");
+			const head = document.createElement("header");
+			const session = materialSession();
+			const close = () => {
+				panel.remove();
+				if (card.__clWriting === ui) card.__clWriting = null;
+			};
+			const valid = () => {
+				if (!input.isConnected || session !== materialSession() || card.__dshClComposing ||
+					anchorsText(buildAnchors(input)) !== ui.text) {
+					close();
+					toast(card,"草稿已变化，请重新打开工具");
+					return false;
+				}
+				return true;
+			};
+			const ui = card.__clWriting = {panel,input,card,text:selection.text,close,valid,session};
+			head.append(title,writingButton("关闭",close));
+			panel.append(head);
+			panel.addEventListener("keydown",event => {
+				event.stopPropagation();
+				if (event.key === "Escape" && !event.isComposing) { close(); input.focus({preventScroll:true}); }
+			});
+			panel.addEventListener("wheel",event => event.stopPropagation(),{passive:true});
+			document.body.append(panel);
+			if (kind === "outline") outlineTools(ui);
+			else if (kind === "find") searchTools(ui,selection);
+			else reviewTools(ui);
+		}
+
+		function openEditMenu(card, input, button, at) {
+			const wasOpen = button.getAttribute("aria-expanded") === "true";
+			card.__clCloseMenu?.();
+			if (wasOpen || card.__dshClComposing || menuOpen(card) || !input.isContentEditable) return;
+			const anchor = draftSelection(input);
+			const text = anchorsText(buildAnchors(input));
+			const start = at ?? anchor?.start ?? text.length;
+			const end = at ?? anchor?.end ?? start;
+			const selection = { text, start, end };
+			const { fence, code, list, inline, link } = editContext(text, start, end);
+			const table = !fence && at == null && currentTable(input,selection);
+			const toolbar = card.__dshClToolbar;
+			if (!toolbar || (at != null && (!code || card.__dshClReading?.__source !== text))) return;
+			const panel = document.createElement("div");
+			panel.className = "dsh-cl-actions";
+			panel.setAttribute("role", "group");
+			panel.setAttribute("aria-label", code ? "代码块操作" : "更多编辑操作");
+			const events = new AbortController();
+			const close = () => {
+				events.abort();
+				panel.remove();
+				button.setAttribute("aria-expanded", "false");
+				card.__clCloseMenu = null;
+			};
+			card.__clCloseMenu = close;
+			const valid = () => {
+				if (!input.isConnected || card.__dshClComposing || anchorsText(buildAnchors(input)) !== text) {
+					close();
+					toast(card, "草稿已变化，请重新打开菜单");
+					return false;
+				}
+				return true;
+			};
+			const add = (key, name, fn, disabled = false) => {
+				const item = document.createElement("button");
+				item.type = "button";
+				item.dataset.cl = key;
+				item.textContent = name;
+				item.disabled = disabled;
+				bindToolbarButton(item, () => {
+					if (!valid()) return;
+					close();
+					fn();
+					render(card);
+				});
+				panel.append(item);
+			};
+			const change = fn => {
+				if (!editStructure(card, input, selection, fn)) toast(card, "内容未改动，请检查选区与引用");
+			};
+			const hasUnknown = text.includes(CHIP_CHAR) && !readingReferences(buildAnchors(input));
+			if (table) {
+				panel.setAttribute("aria-label","表格操作");
+				const status = document.createElement("div");
+				status.className = "dsh-cl-table-status";
+				panel.append(status);
+				const {row,col,width,rows} = table;
+				if (table.invalid || table.references) {
+					status.textContent = table.invalid ? "第 " + table.invalid + " 行列数不符，请核对源码" : "请先将原生引用移出表格";
+				} else {
+					status.textContent = (row ? "数据第 " + row + " 行" : "表头") + " · 第 " + (col+1) + " 列";
+					const run = action => {
+						const perform = () => change(src => tableChange(src,start,action));
+						const cells = action === "deleteRow" ? rows[row] : action === "deleteCol" ? rows.map(r => r[col]) : [];
+						const nonempty = cells.filter(c => c.text);
+						if (!nonempty.length) { perform(); return; }
+						const label = action === "deleteRow" ? "删除行" : "删除列";
+						tableDialog(card,input,selection,{title:label,accept:label,apply:perform,
+							detail:"将删除 " + nonempty.length + " 个非空单元格，可一次撤销。",
+							preview:nonempty.slice(0,10).map(c => c.text).join("\n")});
+					};
+					for (const [key,name,disabled] of [
+						["above","上方插行",!row],["below","下方插行"],["before","左侧插列"],["after","右侧插列"],
+						["deleteRow","删除行",!row],["deleteCol","删除列",width === 1],
+						["left","左对齐"],["center","居中"],["right","右对齐"],
+					]) {
+						add("table-" + key,name,() => run(key),hasUnknown || disabled);
+						if (["left","center","right"].includes(key)) {
+							const btn = panel.lastElementChild;
+							const active = table.alignments[col] === key;
+							btn.setAttribute("aria-pressed",String(active));
+							if (active) btn.textContent = "✓ " + name;
+						}
+					}
+					add("table-excel","复制到 Excel",() => copySheet(card,table));
+					add("table-markdown","复制表格 Markdown",() => copyDraftText(card,input,text.slice(table.start,table.end),table.start));
+				}
+			} else if (code) {
+				const lang = document.createElement("select");
+				lang.setAttribute("aria-label", "代码语言");
+				lang.dataset.cl = "language";
+				for (const value of new Set(["", "js", "ts", "python", "sh", "json", "yaml", "css", "html", "sql", "go", "rust", "java", "c++", code.lang])) {
+					lang.add(new Option(value || "自动识别", value, false, value === code.lang));
+				}
+				lang.disabled = hasUnknown;
+				lang.onchange = () => {
+					if (!valid()) return;
+					close();
+					change(src => codeChange(src, start, "language", lang.value));
+					render(card);
+				};
+				panel.append(lang);
+				const view = card.__dshClReading;
+				const wrapper = view && !view.hidden && view.__source === text &&
+					view.querySelector('[data-cl-code-at="' + code.start + '"]')?.closest(".dsh-cl-reading-code");
+				if (wrapper) {
+					const pre = wrapper.querySelector("pre");
+					add("fold", pre.hidden ? "展开代码" : "收起代码", () => {
+						if (!wrapper.isConnected) return;
+						const folded = !pre.hidden;
+						if (folded && anchor && anchor.start <= code.end && anchor.end >= code.start) {
+							setSelectionByOffset(input, code.end, code.end);
+						}
+						pre.hidden = folded;
+						const badge = wrapper.querySelector(".dsh-cl-reading-language");
+						if (folded) badge.dataset.summary = " · " + code.lines + " 行 · 发送时包含全文";
+						else delete badge.dataset.summary;
+						view.__point = null;
+					});
+				}
+				add("copyCode", "仅复制代码", () => copyDraftText(card, input, code.body, text.indexOf("\n", code.start) + 1));
+				add("unfence", "移除围栏", () => change(src => codeChange(src, start, "unfence")), hasUnknown);
+			} else if (!fence) {
+				if (list) {
+					for (const [key, name] of [["up","↑ 上移整项"],["down","↓ 下移整项"],["indent","增加缩进"],["outdent","减少缩进"]]) {
+						add(key, name, () => change((src, a, b) => listChange(src, a, b, key)), hasUnknown || !listChange(text, start, end, key));
+					}
+				}
+				if (link) {
+					add("editLink", "编辑链接", () => {
+						const target = card.__dshClReading?.querySelector('[data-cl-link-start="' + link.start + '"]');
+						if (target) activateReadingControl(card, input, target);
+						else toast(card, "请在排版视图中点击链接");
+					});
+					add("unlink", "移除链接", () => change(src => replaceSpan(src, link.start, link.end, link.label)), hasUnknown);
+				} else if (!inline) {
+					for (const [key, name] of [["bullet","无序列表"],["numbered","编号列表"],["task","任务清单"],["quote","引用"],["heading","二级标题"],["body","还原正文"]]) {
+						add(key, name, () => change((src, a, b) => paragraphChange(src, a, b, key)), hasUnknown);
+					}
+					if (toolbar.offsetWidth < 360) {
+						for (const [key, name] of [["link","插入链接"],["block","代码块"],["strike","删除线"]]) {
+							add("more-" + key, name, () => applyWrapAction(card, input, key), text.slice(start, end).includes(CHIP_CHAR));
+						}
+					}
+				}
+				if (end > start) add("clear", "清除行内格式", () => change(clearChange), hasUnknown);
+			}
+			if (at == null && text && !table) {
+				const from = start === end ? 0 : start;
+				const value = start === end ? text : text.slice(start, end);
+				const onlyCode = code && start !== end && start > text.indexOf("\n", code.start) && end <= text.lastIndexOf("\n", code.end);
+				add("copyVisible", "复制可见文字", () => copyDraftText(card, input, value, from, !onlyCode));
+				add("copySource", "复制 Markdown", () => copyDraftText(card, input, value, from));
+			}
+			if (at == null) {
+				add("materialSettings", "长材料设置", () => materialSettings(card));
+				add("focus",card.__clFocusMode ? "退出专注" : "专注模式",() => toggleFocus(card,input));
+				for (const [key,title] of [["outline","文档大纲"],["find","查找替换"],["review","发送前检查"]]) {
+					add(key,title,() => writingPanel(card,input,selection,key));
+				}
+				add("preferences","输入偏好",() => writingPreferences(card));
+			}
+			if (!panel.childElementCount) { close(); return; }
+			card.__dshClFloat?.classList.remove("dsh-cl-float-on");
+			button.setAttribute("aria-expanded", "true");
+			if (panel.showPopover) panel.popover = "manual";
+			toolbar.append(panel);
+			panel.showPopover?.();
+			const rect = button.getBoundingClientRect();
+			const dock = (card.closest("[data-composer-seat]") || card.parentElement)?.querySelector("[data-queue-dock]");
+			const top = Math.min(toolbar.getBoundingClientRect().top, dock?.getBoundingClientRect().top || Infinity);
+			const below = !!card.__clFocusMode || top < 100;
+			const available = below ? innerHeight-rect.bottom-12 : top-12;
+			panel.style.maxHeight = Math.max(100, available) + "px";
+			panel.style.left = Math.max(6, Math.min(innerWidth - panel.offsetWidth - 6, rect.right - panel.offsetWidth)) + "px";
+			panel.style.top = (below ? rect.bottom+6 : Math.max(6, top - panel.offsetHeight - 6)) + "px";
+			const options = { capture:true, signal:events.signal };
+			document.addEventListener("pointerdown", event => {
+				if (!panel.contains(event.target) && !button.contains(event.target)) close();
+			}, options);
+			document.addEventListener("keydown", event => {
+				if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(); input.focus(); }
+				else if (!panel.contains(event.target) && event.key !== "Tab") close();
+			}, options);
+			window.addEventListener("resize", close, options);
+			input.addEventListener("input", close, options);
+			panel.addEventListener("focusout", e => {
+				if (e.relatedTarget && !panel.contains(e.relatedTarget)) close();
+			}, { signal:events.signal });
+		}
+
 		function applyWrapAction(card, input, kind) {
 			if (card.__dshClComposing) return;
 			const snapshot = draftSelection(input);
 			if (!snapshot) return;
 			const { text, start, end } = snapshot;
+			if (kind === "list" && start !== end) {
+				if (!editStructure(card, input, snapshot, (src, a, b) => paragraphChange(src, a, b, "bullet"))) {
+					toast(card, "无法转换选中的段落，原文已保留");
+				}
+				return;
+			}
 			const act = decideWrapAction(text, start, end, kind);
 			if (!act) return;
 			input.focus();
+			if (act.rangeStart != null && (act.rangeStart !== start || act.rangeEnd !== end)) {
+				invalidateInputEdit(card);
+				if (unwrapInEditor(input, act, snapshot)) return;
+			}
 			const multiline = act.insert.includes("\n");
 			// 已选中的原文就地替换，紧接着的点击只能取消后续光标恢复。
 			const replaceSelection = act.at == null && start !== end;
 			queueInputEdit(card, input, {
-				start: act.at ?? start,
-				end: act.at ?? end,
+				start: act.rangeStart ?? act.at ?? start,
+				end: act.rangeEnd ?? act.at ?? end,
 				insert: act.insert,
 				paste: replaceSelection,
 				immediate: replaceSelection,
@@ -3607,7 +5704,11 @@ window.__ModuleLoader__.load({
 			if (!text.trim()) { floatBar.classList.remove("dsh-cl-float-on"); return; }
 			const rect = (card.__dshClReading?.__selection?.range || sel.getRangeAt(0)).getBoundingClientRect();
 			if (!rect || (rect.width === 0 && rect.height === 0)) { floatBar.classList.remove("dsh-cl-float-on"); return; }
-			floatBar.style.left = Math.round(rect.left + rect.width / 2 - 70) + "px";
+			if (card.__clCloseMenu || !floatBar.querySelector("button:not([hidden])")) {
+				floatBar.classList.remove("dsh-cl-float-on");
+				return;
+			}
+			floatBar.style.left = Math.max(4, Math.min(innerWidth - 184, Math.round(rect.left + rect.width / 2 - 90))) + "px";
 			floatBar.style.top = Math.round(rect.top - 40) + "px";
 			floatBar.classList.add("dsh-cl-float-on");
 		}
@@ -3616,9 +5717,15 @@ window.__ModuleLoader__.load({
 		//#region dsh-composer-live: Esc 分发
 		function handleEscape(e, card) {
 			if (menuOpen(card)) return; // 候选/弹层开着 → 归官方
+			if (card.__clWriting || card.__clFocusMode) {
+				e.preventDefault();
+				e.stopPropagation();
+				(card.__clWriting || card.__clFocusMode).close();
+				return;
+			}
 			const scroll = card.querySelector(SCROLL_SEL);
 			if (scroll && scroll.classList.contains(EXPANDED)) {
-				const btn = card.querySelector('[data-cl="expand"]');
+				const btn = card.__dshClToolbar?.querySelector('[data-cl="expand"]');
 				if (btn) btn.click();
 				e.preventDefault();
 				e.stopPropagation();
@@ -3697,6 +5804,7 @@ window.__ModuleLoader__.load({
 					b.type = "button";
 					b.className = "dsh-cl-btn";
 					b.dataset.cl = kind;
+					b.dataset.format = kind;
 					b.title = label;
 					b.setAttribute("aria-label", label);
 					b.innerHTML = iconSvg(icon);
@@ -3713,6 +5821,7 @@ window.__ModuleLoader__.load({
 				};
 				toolbar.appendChild(fmtBtn("bold", "bold", "粗体 **文字**"));
 				toolbar.appendChild(fmtBtn("italic", "italic", "斜体 *文字*"));
+				toolbar.appendChild(fmtBtn("strike", "strike", "删除线 ~~文字~~"));
 				toolbar.appendChild(fmtBtn("code", "code", "行内代码 `代码`"));
 				toolbar.appendChild(fmtBtn("link", "link", "链接 [文字](地址)"));
 				toolbar.appendChild(fmtBtn("list", "list", "列表项 - "));
@@ -3721,6 +5830,19 @@ window.__ModuleLoader__.load({
 				// 浮出的格式条对部分用户是干扰，改为按需开启）。偏好存 localStorage 跨会话
 				// 记住；开启瞬间若编辑器里恰有选区，主动刷一次让它立即浮现（selectionchange
 				// 不会因点击按钮再触发）。
+				const more = document.createElement("button");
+				more.type = "button";
+				more.className = "dsh-cl-btn";
+				more.title = "更多编辑操作";
+				more.dataset.cl = "more";
+				more.setAttribute("aria-label", more.title);
+				more.setAttribute("aria-expanded", "false");
+				more.innerHTML = iconSvg("more");
+				bindToolbarButton(more, () => {
+					const c = findCard(), i = c?.querySelector(INPUT_SEL);
+					if (i) openEditMenu(c, i, more);
+				});
+				toolbar.appendChild(more);
 				const floatBtn = document.createElement("button");
 				floatBtn.type = "button";
 				floatBtn.className = "dsh-cl-btn";
@@ -3771,7 +5893,7 @@ window.__ModuleLoader__.load({
 					if (on) {
 						const i = c.querySelector(INPUT_SEL);
 						const o = c.querySelector("." + LIVE);
-						if (i && o) { stripToOfficial(c, i, o); c.__dshClSrcMode = true; }
+						if (i && o) { hideReading(c); stripToOfficial(c, i, o); c.__dshClSrcMode = true; }
 					} else {
 						c.__dshClSrcMode = false; // render 的源码分支已清签名 → 全量恢复
 						render(c);
@@ -3790,6 +5912,7 @@ window.__ModuleLoader__.load({
 					const c = findCard();
 					const s = c && c.querySelector(SCROLL_SEL);
 					if (!s) return;
+					c.__clFocusMode?.close();
 					const on = s.classList.toggle(EXPANDED);
 					expandBtn.classList.toggle("dsh-cl-active", on);
 					expandBtn.title = on ? "收起（恢复自动高度）" : "展开（70vh 写作区）";
@@ -3806,6 +5929,7 @@ window.__ModuleLoader__.load({
 				floatBar.setAttribute("aria-label", "选区格式");
 				const mkFloatBtn = (kind, icon, label) => {
 					const b = document.createElement("button");
+					b.dataset.format = kind;
 					b.type = "button";
 					b.className = "dsh-cl-btn";
 					b.title = label;
@@ -3822,8 +5946,16 @@ window.__ModuleLoader__.load({
 				};
 				floatBar.appendChild(mkFloatBtn("bold", "bold", "粗体"));
 				floatBar.appendChild(mkFloatBtn("italic", "italic", "斜体"));
+				floatBar.appendChild(mkFloatBtn("strike", "strike", "删除线"));
 				floatBar.appendChild(mkFloatBtn("code", "code", "行内代码"));
 				floatBar.appendChild(mkFloatBtn("link", "link", "链接"));
+				const floatMore = document.createElement("button");
+				floatMore.type = "button";
+				floatMore.className = "dsh-cl-btn";
+				floatMore.setAttribute("aria-label", "更多编辑操作");
+				floatMore.innerHTML = iconSvg("more");
+				bindToolbarButton(floatMore, () => openEditMenu(card, card.querySelector(INPUT_SEL), floatMore));
+				floatBar.append(floatMore);
 				document.body.appendChild(floatBar);
 				card.__dshClFloat = floatBar;
 
@@ -3838,6 +5970,13 @@ window.__ModuleLoader__.load({
 				};
 
 				const liteRaf = () => scheduleRender(false);
+				on("input",()=>card.__clWriting?.close(),true);
+
+				// dsh 的 installDraftWheel 在草稿边界直接改写对话 scrollTop，甚至会
+				// 取消内层材料的滚动。先截住这次转发，保留浏览器的原生滚动和缩放。
+				on("wheel", e => {
+					if (e.deltaY && e.target.closest(SCROLL_SEL)) e.stopPropagation();
+				}, { capture:true, passive:true });
 
 				const plainPaste = plainPasteGestureTracker();
 				card.__dshClPlainPaste = plainPaste;
@@ -3848,6 +5987,20 @@ window.__ModuleLoader__.load({
 				on("pointerdown", () => { card.__dshClArrowX = null; }, true);
 				on("input", liteRaf, true);
 				on("beforeinput", (e) => {
+					const editor = e.target.closest?.(INPUT_SEL);
+					const state = editor?.__clMaterials;
+					if (editor?.__clChapters?.items.length) {
+						const snap = draftSelection(editor);
+						if (snap) {
+							const count = editor.__clChapters.items.length;
+							unfoldAt(editor,snap.start,snap.end);
+							if (count !== editor.__clChapters.items.length) render(card);
+						}
+					}
+					if (state && (state.items.length || state.previous)) {
+						state.selection = draftSelection(editor);
+						if (e.inputType === "historyUndo" || e.inputType === "historyRedo") state.history = true;
+					}
 					if (e.isTrusted && !card.__dshClWritingEdit) invalidateInputEdit(card);
 				}, true);
 				const endComposition = (e) => {
@@ -3901,13 +6054,67 @@ window.__ModuleLoader__.load({
 					const phase = input2.getAttribute("data-phase");
 					if (phase && phase !== "plain") return;
 					if (menuOpen(card)) return;
-					if (clipboardHasFiles(e.clipboardData)) return;
+					const url = e.clipboardData.getData("text/plain");
+					const html = e.clipboardData.getData("text/html");
+					const preview = excelPreview(e.clipboardData,url,html);
+					if (!preview && clipboardHasFiles(e.clipboardData)) return;
 					const snapshot = draftSelection(input2);
 					if (!snapshot) return;
 					// 事件返回后浏览器会收回剪贴板数据，必须在这里读出。
+					const prefs = inputPrefs();
+					const link = !prefs.plainPaste && !HAS_CHIP.test(html) && linkPaste(snapshot.text, snapshot.start, snapshot.end, url);
+					if (link) {
+						e.preventDefault();
+						e.stopPropagation();
+						queueInputEdit(card, input2, {
+							start:snapshot.start, end:snapshot.end, insert:link, paste:true, delay:120,
+							message:"已将选中文字设为链接（Ctrl+Z 撤销）", cancelMessage:"草稿已变化，请重新粘贴。",
+						}, snapshot);
+						return;
+					}
+					if (!prefs.sourceMode && materialCandidate({ plain:url, html }, plain, materialLimits(prefs))
+						&& !snapshot.text.slice(snapshot.start,snapshot.end).includes(CHIP_CHAR)) {
+						const state = trackMaterials(input2, snapshot.text);
+						const item = { ...materialFormats(url, html), id:++nextMaterialId, name:"", folded:true };
+						const pending = { start:snapshot.start, end:snapshot.end, item };
+						state.pending = pending;
+						if (preview) {
+							e.preventDefault();
+							e.stopPropagation();
+							replayTextPaste(input2,url);
+						}
+						// 只观察本次原生粘贴。宿主完成后验证全文与两边正文，失败时不重放、不改写。
+						requestAnimationFrame(() => {
+							if (state.pending !== pending) return;
+							if (input2.isConnected && card.contains(input2)) render(card);
+							state.pending = null;
+						});
+						return;
+					}
+					if (prefs.plainPaste && !preview) return;
+					if (!prefs.plainPaste && !prefs.sourceMode && !snapshot.text.slice(snapshot.start,snapshot.end).includes(CHIP_CHAR)
+						&& (url.includes("\t") || /<table[\s>]/i.test(html)) && !HAS_CHIP.test(html)) {
+						const sheet = sheetPaste(url,html);
+						if (sheet) {
+							const context = editContext(snapshot.text,snapshot.start,snapshot.end);
+							if (!context.fence && !context.inline && !currentTable(input2,snapshot)) {
+								e.preventDefault();
+								e.stopPropagation();
+								pasteSheet(card,input2,snapshot,url,sheet);
+								return;
+							}
+							if (!preview) return;
+						}
+					}
+					if (preview) {
+						e.preventDefault();
+						e.stopPropagation();
+						replayTextPaste(input2,url);
+						return;
+					}
 					const paste = decideClipboardPaste({
-						html: e.clipboardData.getData("text/html"),
-						plain: e.clipboardData.getData("text/plain"),
+						html,
+						plain: url,
 					}, plain, snapshot.text, snapshot.start);
 					if (paste.action === "native") return;
 					if (paste.action === "references") {
@@ -3935,15 +6142,18 @@ window.__ModuleLoader__.load({
 					const input2 = e.target && e.target.closest ? e.target.closest(INPUT_SEL) : null;
 					if (!input2 || input2.getAttribute("contenteditable") !== "true" || e.isComposing
 						|| e.keyCode === 229 || card.__dshClComposing) { plainPaste.reset(); return; }
+					if (input2.__clMaterials) input2.__clMaterials.history = (e.ctrlKey || e.metaKey) && /^[zy]$/i.test(e.key);
 					if (plainPaste.keydown(e, input2)) return;
 					if (e.key === "Escape") { handleEscape(e, card); return; }
 					const phase = input2.getAttribute("data-phase");
 					if (phase && phase !== "plain") return;
 					if (menuOpen(card)) return; // 候选菜单开着 → 全归官方
+					if ((e.key === "Tab" || e.key === "Enter") && useHostKey(e.key,inputPrefs())) return;
 					// v0.4.0 白名单早退：decideKeyAction 只关心 Enter/Tab/ArrowDown（Ctrl/Cmd
 					// 组合的 B/I/E 分支在后面单独判），其余键——普通打字占绝对多数——不需要
 					// buildAnchors+anchorsText+domOffsetOf 的 O(文档) 前置，直接放行官方。
-					if (!e.ctrlKey && !e.metaKey && !e.altKey && KEY_ACTS.indexOf(e.key) === -1) return;
+					if (!e.ctrlKey && !e.metaKey && !e.altKey && KEY_ACTS.indexOf(e.key) === -1
+						&& e.key !== "Backspace" && e.key !== "Delete") return;
 					const anchors = buildAnchors(input2);
 					const src = anchorsText(anchors);
 					const caret = domOffsetOf(input2, anchors, true);
@@ -3957,6 +6167,22 @@ window.__ModuleLoader__.load({
 						e.preventDefault();
 						e.stopPropagation();
 						applyWrapAction(card, input2, e.key.toLowerCase() === "b" ? "bold" : (e.key.toLowerCase() === "i" ? "italic" : "code"));
+						liteRaf();
+						return;
+					}
+					const other = sel?.isCollapsed ? caret : domOffsetOf(input2, anchors, false);
+					if (e.key === "Tab" && !e.defaultPrevented && !e.ctrlKey && !e.metaKey && !e.altKey && other != null
+						&& tableTab(card,input2,{text:src,start:Math.min(caret,other),end:Math.max(caret,other)},e.shiftKey)) {
+						e.preventDefault();
+						e.stopPropagation();
+						liteRaf();
+						return;
+					}
+					if (other != null && handleListKey(e, card, input2, {
+						text:src, start:Math.min(caret, other), end:Math.max(caret, other),
+					})) {
+						e.preventDefault();
+						e.stopPropagation();
 						liteRaf();
 						return;
 					}
@@ -4151,6 +6377,129 @@ window.__ModuleLoader__.load({
 		}
 
 		//#region dsh-composer-live: apply
+		// 只使用 Prompt Reader 已经提供的界面，绝不沿着宿主的组件或网络数据猜测历史原文。
+		function quoteHistory(text,at,quote) {
+			if (!quote || quote.includes(CHIP_CHAR) || at<0 || at>text.length) return null;
+			const prefix = at && text[at-1] !== "\n" ? "\n" : "";
+			const suffix = text[at] === "\n" ? "" : "\n";
+			const body = quote.replace(/\r\n?/g,"\n").split("\n").map(line => line ? "> "+line : ">").join("\n");
+			return replaceSpan(text,at,at,prefix+body+suffix);
+		}
+
+		function connectReader() {
+			const tools = ".dpr-reader > .dpr-tools";
+			const message = '[data-chat-flow-kind="user"],[data-chat-flow-kind="steering"]';
+			const limited = "无法核对完整原文。含遮罩、附件或不完整引用的消息不能直接引用。";
+			const controller = new AbortController();
+			const options = {capture:true,signal:controller.signal};
+			const remember = () => {
+				const card = findCard(), input = card?.querySelector(INPUT_SEL);
+				if (!input || !input.contains(getSelection()?.focusNode)) return;
+				const snap = draftSelection(input);
+				if (snap) input.__clReturnPoint = {pos:snap.end,stamp:draftStamp(snap.text),session:materialSession()};
+			};
+			function verified(root) {
+				const bubble = root?.closest("[data-message-bubble]");
+				if (!bubble?.closest(message) || bubble.closest('[data-submission-echo],[data-pending-steering],[contenteditable="true"]')
+					|| bubble.parentElement?.childElementCount!==1 || !root.querySelector(":scope > .dpr-tools > .dpr-toggle")) return false;
+				for (let n = root; n !== bubble; n = n.parentElement) if (n.parentElement?.childNodes.length !== 1) return false;
+				return true;
+			}
+			async function insert(root) {
+				const card = findCard(), input = card?.querySelector(INPUT_SEL);
+				if (!input || !verified(root)) { toast(card,limited); return; }
+				const selection = getSelection();
+				let selected = "";
+				if (!selection.isCollapsed && selection.rangeCount) {
+					const range = selection.getRangeAt(0);
+					if (!input.contains(range.commonAncestorContainer)) {
+						const part = root.querySelector(":scope > .dpr-source") || root.querySelector(":scope > .dpr-formatted");
+						if (!part?.contains(range.commonAncestorContainer) ||
+							Array.from(part.querySelectorAll("[data-text-interaction-exclude],button,[hidden]")).some(node=>range.intersectsNode(node))) {
+							toast(card,"请在同一条历史消息的正文内选取文字");
+							return;
+						}
+						selected = selection.toString();
+						if (!selected) { toast(card,limited); return; }
+					}
+				}
+				const session = materialSession(), text = anchorsText(buildAnchors(input));
+				const point = input.__clReturnPoint;
+				const at = draftSelection(input)?.end ?? (point?.session === session && point.stamp === draftStamp(text) ? point.pos : text.length);
+				const toggle = root.querySelector(":scope > .dpr-tools > .dpr-toggle");
+				const source = () => root.querySelector(":scope > .dpr-source");
+				// 临时打开「查看源码」取得确定的全文，随后恢复用户原先的阅读模式。
+				const opened = !source();
+				if (opened) {
+					toggle.click();
+					await new Promise(resolve=>requestAnimationFrame(resolve));
+				}
+				const raw = source()?.textContent;
+				if (opened && source() && toggle.isConnected) toggle.click();
+				if (controller.signal.aborted || session !== materialSession() || !input.isConnected || !root.isConnected) return;
+				if (!raw || !verified(root) || raw.includes(CHIP_CHAR)) { toast(card,limited); return; }
+				if (selected && !raw.replace(/\r\n/g,"\n").includes(selected.replace(/\r\n/g,"\n"))) {
+					toast(card,"选区跨越排版标记，请在「查看源码」中重新选择");
+					return;
+				}
+				if (!editStructure(card,input,{text,start:at,end:at},src=>quoteHistory(src,at,selected || raw))) {
+					toast(card,"草稿已变化或正在输入，未插入引用");
+					return;
+				}
+				render(card);
+				toast(card,selected ? "已引用选中文字" : "已引用原文");
+			}
+			function attach(el) {
+				if (el.querySelector(".dsh-cl-quote") || !verified(el.parentElement)) return;
+				const button = writingButton("引用到草稿",()=>insert(el.parentElement).catch(()=>toast(findCard(),limited)));
+				button.className = "dsh-cl-quote";
+				button.title = "引用本条原文或选中文字，不发送";
+				el.append(button);
+			}
+			// 增量处理新出现的来源按钮，不读取历史正文。旧消息没有完整原文入口时不附加整条引用。
+			const watch = new MutationObserver(changes=>{
+				for (const change of changes) {
+					if (change.target.closest?.(CARD_SEL)) continue;
+					for (const el of change.addedNodes) {
+						if (el.nodeType !== 1 || el.closest(CARD_SEL)) continue;
+						if (el.matches(tools)) attach(el);
+						else el.querySelectorAll(tools).forEach(attach);
+					}
+				}
+			});
+			watch.observe(document.body,{childList:true,subtree:true});
+			document.querySelectorAll(tools).forEach(attach);
+			document.addEventListener("pointerdown",event=>{
+				if (event.target.closest?.("[data-message-bubble]")) remember();
+			},options);
+			document.addEventListener("focusout",event=>{
+				if (event.target.matches?.(INPUT_SEL)) remember();
+			},options);
+			let hint;
+			document.addEventListener("selectionchange",()=>{
+				hint?.remove();
+				hint = null;
+				const sel = getSelection();
+				if (!sel.rangeCount || sel.isCollapsed) return;
+				const parent = sel.anchorNode?.parentElement;
+				const bubble = parent?.closest("[data-message-bubble]");
+				if (!bubble?.closest(message) || !document.getElementById("dsh-prompt-reader-style") || bubble.querySelector(tools)) return;
+				const rect = sel.getRangeAt(0).getBoundingClientRect();
+				hint = writingButton("无法引用 · 查看原因",()=>toast(findCard(),limited));
+				hint.className = "dsh-cl-quote-limit";
+				hint.title = limited;
+				hint.style.left = Math.max(4,Math.min(rect.left,innerWidth-170))+"px";
+				hint.style.top = Math.max(4,rect.top-38)+"px";
+				document.body.append(hint);
+			},options);
+			return () => {
+				controller.abort();
+				watch.disconnect();
+				hint?.remove();
+				document.querySelectorAll(".dsh-cl-quote").forEach(button=>button.remove());
+			};
+		}
+
 		function apply(ctx) {
 			ctx.effect(() => {
 				let styleEl = document.getElementById(STYLE_ID);
@@ -4162,7 +6511,9 @@ window.__ModuleLoader__.load({
 				}
 
 				const palette = watchMarkdownPalette();
+				const disconnectReader = connectReader();
 				let frame = 0, needsSetup = false;
+				let activeCard = findCard();
 				function scheduleRender(setup) {
 					needsSetup ||= setup;
 					if (frame) return;
@@ -4171,6 +6522,11 @@ window.__ModuleLoader__.load({
 						const full = needsSetup;
 						needsSetup = false;
 						const card = findCard();
+						if (activeCard !== card) {
+							activeCard?.__clWriting?.close();
+							activeCard?.__clFocusMode?.close(true);
+							activeCard = card;
+						}
 						if (full) palette?.setCard(card);
 						if (full) setupCard(card, scheduleRender);
 						else if (card) render(card);
@@ -4260,6 +6616,7 @@ window.__ModuleLoader__.load({
 				const timer = setInterval(() => scheduleRender(true), 500);
 
 				return () => {
+					disconnectReader();
 					palette?.dispose();
 					delete window.__dshClDebug;
 					clearInterval(timer);
@@ -4277,12 +6634,16 @@ window.__ModuleLoader__.load({
 							for (const d of card.__dshClDisposables) { try { d(); } catch (err) { /* 已失效 */ } }
 							card.__dshClDisposables = null;
 						}
+						card.__clCloseMenu?.();
+						card.__clWriting?.close();
+						card.__clFocusMode?.close();
 						if (card.__dshClFloat) { card.__dshClFloat.remove(); card.__dshClFloat = null; }
 						card.removeAttribute(READY_KEY);
 						hideReading(card);
 						card.__dshClReading?.remove();
 						card.__dshClReadCaret?.remove();
 						card.__dshClLinkDialog?.close();
+						card.__clMaterialDialog?.close();
 						// v0.2.14：工具栏在 card 外（父容器内），先引用/父容器找，找不到再全局兜底
 						const tb = card.__dshClToolbar || (card.parentElement && card.parentElement.querySelector("." + TOOLBAR));
 						if (tb) tb.remove();
@@ -4319,6 +6680,9 @@ window.__ModuleLoader__.load({
 		/** 测试/调试用纯函数导出（生产无副作用）。 */
 		exports._renderInline = renderInline;
 		exports._compositionPlaceholder = compositionPlaceholder;
+		exports._materials = { materialStats, materialLimits, materialCandidate, materialFormats, materialFormat, materialTable, rebaseMaterials };
+		exports._tables = { tableAt, tableChange, parseSheet, sheetText, sheetMarkdown, tableValues, sheetPaste };
+		exports._writing = { draftOutline,findInDraft,replaceDraftHits,useHostKey,writingDefaults,inspectDraft,quoteHistory };
 		exports._readingReferences = readingReferences;
 		exports._computeBlockStates = computeBlockStates;
 		exports._lineClass = lineClass;
@@ -4330,6 +6694,13 @@ window.__ModuleLoader__.load({
 		exports._effectiveCardBg = effectiveCardBg;
 		exports._decideActiveMarks = decideActiveMarks;
 		exports._decideKeyAction = decideKeyAction;
+		exports._clearChange = clearChange;
+		exports._listChange = listChange;
+		exports._paragraphChange = paragraphChange;
+		exports._codeChange = codeChange;
+		exports._codeAt = codeAt;
+		exports._plainDraft = plainDraft;
+		exports._linkPaste = linkPaste;
 		exports._decideTabBlock = decideTabBlock;
 		exports._highlightLine = highlightLine;
 		exports._guessLang = guessLang;
@@ -4351,6 +6722,7 @@ window.__ModuleLoader__.load({
 		exports._mdNode = mdNode;
 		exports._plainPasteGestureTracker = plainPasteGestureTracker;
 		exports._clipboardHasFiles = clipboardHasFiles;
+		exports._excelPreview = excelPreview;
 		exports._codeParaFlags = codeParaFlags;
 		exports._lineIndexOfOffset = lineIndexOfOffset;
 		exports._computeEditLines = computeEditLines;

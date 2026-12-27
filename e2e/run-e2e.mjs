@@ -409,6 +409,11 @@ const VK = { backspace: 8, delete: 46, enter: 13, tab: 9, a: 65, b: 66, c: 67, d
 	v: 86, x: 88, y: 89, z: 90, arrowleft: 37, arrowup: 38, arrowright: 39, arrowdown: 40, home: 36, end: 35 };
 const CDP_OP_TYPES = new Set(["cdpType", "cdpKey", "mouseSelect", "dblClick", "tripleClick", "shiftClick", "menuNearInput"]);
 async function cdpOp(o) {
+	if (["mouseSelect","shiftClick","dblClick","tripleClick"].includes(o.type)
+		&& await cdp.eval("window.__e2e.closeUpgradeWizard()")) {
+		log("关闭弹窗: 关闭升级向导");
+		await sleep(250);
+	}
 	// inpage op 每次都 input.focus()；CDP 路径也要（不聚焦时 insertText/按键无效）
 	await cdp.eval("(function(){var i=document.querySelector('[data-composer-input]');if(i&&document.activeElement!==i)i.focus();return true;})()");
 	if (o.type === "cdpType") {
@@ -556,6 +561,10 @@ async function runOnce(sc) {
 		// 视口控制：场景声明 viewport 则设置（窄视口软折行等），否则恢复默认
 		if (sc.viewport) await cdp.send("Emulation.setDeviceMetricsOverride", { width: sc.viewport.width, height: sc.viewport.height, deviceScaleFactor: 1, mobile: false });
 		else await cdp.send("Emulation.clearDeviceMetricsOverride");
+		if (await cdp.eval("window.__e2e.closeUpgradeWizard()")) {
+			log("关闭弹窗: 关闭升级向导");
+			await sleep(250);
+		}
 		await clearTestDraft();
 		await sleep(200);
 		// 双保险：paste 通道等场景的官方异步处理可能让首次 clearDraft 落空（Q1 全套跑

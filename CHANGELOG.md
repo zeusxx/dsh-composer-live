@@ -2,6 +2,85 @@
 
 > 更新日志以中文记录。Changelog entries are written in Chinese.
 
+## 1.0.0（2026-12-27）
+
+**Write in Composer Live. Bring earlier instructions back with [Prompt Reader](https://github.com/zeusxx/dsh-prompt-reader).** This release includes every change since the public 0.6.10 build. Both plugins work independently.
+
+- Preview Markdown in DSH, fold long pastes without changing the text, edit tables and copy cells back to Excel.
+- Use focus mode, a heading outline and previewable find and replace. Undo a batch in one step.
+- Check for unfinished placeholders, code blocks or table rows on demand. No model call or send interception.
+- With Prompt Reader, quote a verified message or selection at the cursor. Keep the draft on both sides.
+
+[English quick start](https://github.com/zeusxx/dsh-composer-live/blob/v1.0.0/README.md) · [中文使用说明](https://github.com/zeusxx/dsh-composer-live/blob/v1.0.0/README.zh-CN.md) · [npm](https://www.npmjs.com/package/dsh-composer-live/v/1.0.0)
+
+![Composer Live and Prompt Reader working together](https://raw.githubusercontent.com/zeusxx/dsh-composer-live/v1.0.0/docs/screenshots/demo.gif)
+
+**从 0.6.10 升级的用户**，现在可以在同一份草稿中按章节写长文、收起材料、编辑 Excel 表格。发送前能查漏，回看旧对话还能把原话带回新草稿。
+
+```sh
+dsh plugin --profile web add dsh-composer-live@1.0.0
+```
+
+**Optional · 选装 [Prompt Reader](https://github.com/zeusxx/dsh-prompt-reader/blob/main/README.zh-CN.md)**
+
+```sh
+dsh plugin --profile web add dsh-prompt-reader@0.1.0
+```
+
+Restart DSH Web and refresh the page. 两款可一起安装后重启 DSH 网页服务并刷新页面。已在 Windows 的 DSH Web 0.2.2-rc.5 验证。Chrome 通过 204 个通用场景，Edge 通过写作与联动专项。另有 694 项单元测试。
+
+- 在「更多 → 发送前检查」中手动核对代码围栏、表格列数、未填占位符、重复长段落和可验证的原生引用变化。按行定位，支持忽略和恢复。不自动修改或拦截发送。
+- 与 Prompt Reader 同时启用时，可从有完整源码的历史消息中引用原文或选区。文字插入当前草稿，保留前后内容，可一步撤销。无法核对原文时提示限制。
+- 增加两款插件单独启用、同时启用及停用后的阅读与原文检查。更新浏览器和设备实测范围。所有检查均在本地运行。
+
+## 0.10.0（2026-12-27）
+
+- 从「更多」进入专注模式，调整写作宽度、查看字符数与行数。沿用 DSH 原输入框，切换视图时保留选区、撤销历史、附件和引用。
+- 文档大纲支持跳到同名标题、折叠章节及编辑前展开。代码块内的井号不会出现在大纲中。
+- 在当前草稿内按文字查找、逐处替换，或核对预览后全部替换。跳过原生引用，全部替换可一步撤销。
+- 集中设置浮动工具栏、源码显示、Enter、Tab、粘贴和自动折叠。保留旧偏好，可恢复默认值。Ctrl/Cmd+Enter 始终交给 DSH。
+
+## 0.9.0（2026-12-26）
+
+- 光标在表格里时，点常驻工具栏的「更多」就能增删行列、调整列对齐、复制整张表。删除有内容的行列前可以核对内容。一次撤销能恢复原文和光标。
+- 在排版视图按 Tab 或 Shift+Tab 前后换格。末格再按 Tab 自动增加一行，首格按 Shift+Tab 退出。宽表在表格内横向滚动，空白单元格可以直接点进去输入。
+- 从 Excel 粘贴或粘贴制表符分列的文字时，必要时先预览转换结果，允许取消或保留原文。长材料仍按用户设置先收起。
+- 「复制到 Excel」同时写入网页表格和分列文本，保留空列、前导零、首尾空格、竖线及单元格内换行。识别 Windows Excel 随表格附带的预览图，避免把它误当成附件。
+
+## 0.8.2（2026-12-26）
+
+- 隔离对话记录、输入框和展开材料的滚动。输入框或材料到达边界时，滚轮不再带动对话记录。鼠标移回对话区后，照常滚动历史消息。
+- 输入框已经在顶部或底部时，里面的长材料仍能独立滚动。保留浏览器原生滚动和缩放，不修改 dsh 主程序。
+
+## 0.8.1（2026-12-26）
+
+- 展开长材料时，原文使用当前 DSH 主题的输入框字体，保留原始空格和换行。转换成代码块后仍使用等宽字体。
+- 鼠标停在展开的原文内时，滚至顶部或底部不会继续滚动外层正文。
+- 材料操作按钮使用主题的底色、边框和强调色，支持悬停、按下与键盘焦点提示。窄屏下缩小按钮左右留白。
+
+## 0.8.0（2026-12-26）
+
+- 常规粘贴达到 100 行或 5,000 字符时自动收起。首行、行数、字符数和「全文发送」仅在排版视图显示。可从工具栏「更多」修改两个门槛或关闭。
+- 每段材料可独立命名、展开、复制、编辑、移除或转为正文。编辑和移除可用一次 Ctrl/Cmd+Z 撤销。相同内容按位置区分。
+- 按需转为引用、代码块、Markdown 或表格。无格式粘贴、原生引用和附件仍由 DSH 处理。
+- 长材料跳过逐字定位。无法可靠匹配区间时显示原文，不截断草稿。
+
+## 0.7.0（2026-12-26）
+
+- 在列表项中按 Shift+Enter 拆分，插入或整项删除后更新同级编号。保留起始值、分隔符与独立列表边界。
+- 用「更多」移动或缩进一组条目，子项跟随。Windows 列表支持 Alt+↑ / ↓。
+- 批量切换列表、任务清单、引用、二级标题和正文，保留空行、行内格式和 DSH 原生引用，支持一步撤销。
+- 点击代码块语言标签，可切换语言、仅复制代码、收起、展开或移除围栏。收起时仍发送完整代码。
+- 选中文字粘贴网页地址可生成链接。提供复制可见文字和 Markdown 原文的独立入口，原生复制与原文粘贴沿用宿主行为。
+- 常驻栏按当前内容显示操作，窄屏下可展开更多菜单。增加删除线和清除行内格式，浮动栏仍默认关闭。
+
+## 0.6.11（2026-12-26）
+
+- 列表、引用、表格和代码围栏行末的 Ctrl/Cmd + Enter 交还 DSH 处理。Alt 和混合修饰键也不再触发续写。
+- 任务清单换行后保留缩进和项目符号，新任务默认未勾选。在空任务项换行即可退出。
+- 表格数据行换行不再重复添加分隔线。粘贴网页表格时，单元格里的竖线不会把内容拆到另一列。
+- 选中完整的加粗、斜体或行内代码，再用一次相同格式即可取消。可以只选正文，也可以连同标记一起选中。一次撤销恢复原文和选区。
+
 ## 0.6.10（2026-12-23）
 
 - 修复排队消息条遮住格式工具栏上缘的问题。展开和收起排队列表时，消息条与工具栏之间都保留间距。感谢 @GUODnuli 提交 [PR #1](https://github.com/zeusxx/dsh-composer-live/pull/1)。

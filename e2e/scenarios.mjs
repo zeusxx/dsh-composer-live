@@ -140,7 +140,113 @@ const checkScrolledBlocks = { type: "expectPaintedBlocks", blocks: [
 	{ selector: ".dsh-cl-rule-line", from: 6, to: 6, part: "rule" },
 ] };
 
+const group70 = (name, focus, value, ...ops) => ({
+	name:"group70-" + name, group:"group70", focus, channel:"bi-text", text:() => value, ops,
+});
+const pos70 = off => ({ type:"caret", off });
+const select70 = (from, to) => ({ type:"selectRange", from, to });
+const source70 = expect => ({ type:"expectSrc", expect });
+const btn70 = name => ({ type:"clickBtn", selector:'[data-cl="' + name + '"]' });
+const undo70 = { type:"cdpKey", key:"z", ctrl:true };
+const action70 = (name, language) => ({ type:"editMenu", selector:'[data-cl="' + name + '"]', language });
+const badge70 = { type:"clickBtn", selector:".dsh-cl-reading-language" };
+const code70 = "标题\n```js\n  a()\n\n  b()\n```\n尾部";
+
 export const SCENARIOS = [
+	group70("layout", "菜单避开图片附件和模拟排队条", "- 复核", pos70(null),
+		{ type:"attachImage" }, { type:"checkActionsLayout" }, { type:"toolbarClear" }, { type:"detachImages" }),
+	group70("actions", "列表菜单上移下移并保留子项", "1. 甲\n2. 乙\n  - 子", pos70(9),
+		btn70("more"), action70("up"), source70("1. 乙\n  - 子\n2. 甲"),
+		btn70("more"), action70("down"), source70("1. 甲\n2. 乙\n  - 子")),
+	group70("unlink", "移除链接保留名称和标点", "见[文档](https://example.com)。", pos70(3),
+		btn70("more"), action70("unlink"), source70("见文档。"), undo70, source70("见[文档](https://example.com)。")),
+	group70("indent", "按钮调整整项缩进并还原", "- 甲\n- 乙\n  - 孙\n- 丙", pos70(7),
+		btn70("more"), action70("indent"), source70("- 甲\n  - 乙\n    - 孙\n- 丙"),
+		btn70("more"), action70("outdent"), source70("- 甲\n- 乙\n  - 孙\n- 丙")),
+	group70("paragraph", "任务、引用、标题、正文接续转换", "甲\n\n乙\n丙", select70(0, 6),
+		btn70("more"), action70("task"), source70("- [ ] 甲\n\n- [ ] 乙\n- [ ] 丙"),
+		btn70("more"), action70("quote"), source70("> 甲\n\n> 乙\n> 丙"),
+		btn70("more"), action70("heading"), source70("## 甲\n\n## 乙\n## 丙"),
+		btn70("more"), action70("body"), source70("甲\n\n乙\n丙")),
+	group70("fold", "代码收起和展开均不改原文", code70, pos70(null),
+		badge70, action70("fold"), { type:"folded", value:true }, source70(code70),
+		badge70, action70("fold"), { type:"folded", value:false }, source70(code70)),
+	group70("language", "更换代码语言并撤销", code70, pos70(null),
+		badge70, action70("language", "python"), source70(code70.replace("js", "python")), undo70, source70(code70)),
+	group70("unfence", "移除围栏，保留缩进及空行", code70, pos70(null),
+		badge70, action70("unfence"), source70("标题\n  a()\n\n  b()\n尾部"), undo70, source70(code70)),
+	group70("strike", "删除线切换", "甲乙", select70(0, 2), btn70("strike"), source70("~~甲乙~~"),
+		select70(2, 4), btn70("strike"), source70("甲乙")),
+	group70("clear", "清除行内格式保留正文", "**甲**和~~乙~~", select70(0, 11),
+		btn70("more"), action70("clear"), source70("甲和乙"), undo70, source70("**甲**和~~乙~~")),
+	group70("split", "跨十拆分和撤销", "9) 甲乙\n10) 丙", pos70(4),
+		{ type:"cdpKey", key:"Enter", shift:true }, source70("9) 甲\n10) 乙\n11) 丙"), { type:"expectSel", from:9, to:9 },
+		undo70, source70("9) 甲乙\n10) 丙")),
+	group70("delete", "删除中间整项恢复连续编号", "1. 甲\n2. 乙\n3. 丙", select70(5, 10),
+		{ type:"cdpKey", key:"Backspace" }, source70("1. 甲\n2. 丙"), undo70, source70("1. 甲\n2. 乙\n3. 丙")),
+	group70("move", "Alt+方向键上下移动子树", "8. 甲\n9. 乙\n  - 子\n10. 丙", pos70(9),
+		{ type:"cdpKey", key:"ArrowUp", vk:38, alt:true }, source70("8. 乙\n  - 子\n9. 甲\n10. 丙"),
+		{ type:"cdpKey", key:"ArrowDown", vk:40, alt:true }, source70("8. 甲\n9. 乙\n  - 子\n10. 丙")),
+	group70("bullet", "跨空行转列表，保留行内格式并一次撤销", "甲\n\n**乙**\n丙", select70(0, 10),
+		btn70("list"), source70("- 甲\n\n- **乙**\n- 丙"), undo70, source70("甲\n\n**乙**\n丙")),
+	group70("link", "选中文字粘贴网址，一次撤销", "看文档。", select70(1, 3),
+		{ type:"pasteClip", text:"https://example.org/a(b)" }, source70("看[文档](https://example.org/a(b))。"),
+		undo70, source70("看文档。")),
+	...["- 列表", "> 引用", "|甲|乙|", "|甲|乙|\n|---|---|\n|一|二|", "```js"].map((text, i) => ({
+		name: "edit11-mod-enter-" + i, group: "edit11", focus: "组合键可到达模拟输入处理器，不插入草稿",
+		channel: "bi-text", text: () => text, ops: [
+			{ type: "caret", off: null }, { type: "expectEnterPass" }, { type: "expectSrc", expect: text },
+		],
+	})),
+	{
+		name: "edit11-task", group: "edit11", focus: "已完成任务续写未勾选项，再换行退出",
+		channel: "bi-text", text: () => "  + [x] 已核对",
+		ops: [
+			{ type: "caret", off: null }, { type: "enter", shift: true },
+			{ type: "expectSrc", expect: "  + [x] 已核对\n  + [ ] " },
+			{ type: "enter", shift: true }, { type: "expectSrc", expect: "  + [x] 已核对\n" },
+		],
+	},
+	{
+		name: "edit11-table", group: "edit11", focus: "表体换行不重复补表头分隔线",
+		channel: "bi-text", text: () => "|甲|乙|\n|---|---|\n|一|二|",
+		ops: [
+			{ type: "caret", off: null }, { type: "cdpKey", key: "Enter", shift: true },
+			{ type: "expectSrc", expect: "|甲|乙|\n|---|---|\n|一|二|\n" },
+		],
+	},
+	{
+		name: "edit11-paste", group: "edit11", focus: "网页表格中的竖线和空单元格",
+		channel: "bi-text", text: () => "表格\n",
+		ops: [
+			{ type: "caret", off: null },
+			{ type: "pasteClip", text: "甲\t乙\nA|B\t", html: "<table><tr><th>甲</th><th>乙</th></tr><tr><td>A|B</td><td></td></tr></table>" },
+			{ type: "expectSrc", expect: "表格\n| 甲 | 乙 |\n| --- | --- |\n| A\\|B |   |" },
+		],
+	},
+	...[[ "**", "b" ], [ "*", "i" ], [ "`", "e" ]].map(([mark, key]) => {
+		const text = "甲" + mark + "重点" + mark + "乙";
+		const from = 1 + mark.length;
+		return {
+			name: "edit11-toggle-" + key, group: "edit11", focus: "只选正文去掉外层标记，一次撤销恢复原文和选区",
+			channel: "bi-text", text: () => text, ops: [
+				{ type: "selectRange", from, to: from + 2 }, { type: "cdpKey", key, ctrl: true },
+				{ type: "expectSrc", expect: "甲重点乙" },
+				{ type: "cdpKey", key: "z", ctrl: true }, { type: "expectSrc", expect: text },
+				{ type: "expectSel", from, to: from + 2 },
+				{ type: "cdpKey", key: "y", ctrl: true }, { type: "expectSrc", expect: "甲重点乙" },
+			],
+		};
+	}),
+	{
+		name: "edit11-nested", group: "edit11", focus: "嵌套格式取消加粗，保留斜体和前后文字",
+		channel: "bi-text", text: () => "甲***重点***乙", ops: [
+			{ type: "selectRange", from: 4, to: 6 }, { type: "cdpKey", key: "b", ctrl: true },
+			{ type: "expectSrc", expect: "甲*重点*乙" },
+			{ type: "cdpKey", key: "z", ctrl: true }, { type: "expectSrc", expect: "甲***重点***乙" },
+			{ type: "expectSel", from: 4, to: 6 },
+		],
+	},
 	// ===== A 基础形态 =====
 	{ name: "A1-lf-plain-60", group: "A", channel: "bi-text", text: () => plainLines(60, "\n"), focus: "基准" },
 	{ name: "A2-crlf-plain-60", group: "A", channel: "bi-text", text: () => plainLines(60, "\r\n"), focus: "CRLF 头号嫌疑" },
@@ -681,14 +787,14 @@ export const SCENARIOS = [
 		],
 	},
 	{
-		name: "W8-nested-bold", group: "W", focus: "已有 bold 段再选整段再包（嵌套语义=现状）",
+		name: "W8-toggle-bold", group: "W", focus: "加粗后选中整段再按 Ctrl+B 还原",
 		channel: "bi-text", text: () => CJK30,
 		ops: [
 			{ type: "selectRange", from: 10, to: 20 },
 			{ type: "cdpKey", key: "b", ctrl: true },
 			{ type: "selectRange", from: 10, to: 24 },
 			{ type: "cdpKey", key: "b", ctrl: true },
-			{ type: "expectSrc", expect: CJK30.slice(0, 10) + "****" + CJK30.slice(10, 20) + "****" + CJK30.slice(20) },
+			{ type: "expectSrc", expect: CJK30 },
 		],
 	},
 	{
@@ -721,12 +827,12 @@ export const SCENARIOS = [
 		],
 	},
 	{
-		name: "W12-select-marks", group: "W", focus: "选区含 ** 标记字符加粗（字符保全）",
+		name: "W12-select-marks", group: "W", focus: "选区含两侧标记时取消加粗，前后正文不变",
 		channel: "bi-text", text: () => "甲乙**丙丁**戊己",
 		ops: [
 			{ type: "selectRange", from: 2, to: 8 },
 			{ type: "cdpKey", key: "b", ctrl: true },
-			{ type: "expectSrc", expect: "甲乙" + "****丙丁****" + "戊己" },
+			{ type: "expectSrc", expect: "甲乙丙丁戊己" },
 		],
 	},
 	{

@@ -1,6 +1,18 @@
 # dsh-composer-live 架构深读
 
-> **Since 0.6.0**, the DSH Lexical editor owns the Markdown, selection, undo history and attachments. A separate reading surface lays out headings, lists, links, code and tables. Each visible text run maps back to its source offsets. In 0.6.9 the reading surface highlights selected text in place. The native editor still handles copying, cutting, composition and source mode.
+> Composer Live 1.0 keeps one DSH editor for typing, source view, focus mode, native references, attachments and undo. A separate reading surface maps headings, lists, links and table cells to source offsets. Review runs on demand. Optional Prompt Reader integration inserts a verified excerpt only when the user asks.
+
+## 1.0 的草稿与阅读层
+
+**原文只有一份。** DSH 的 Lexical 编辑器保存当前 Markdown、选区、附件和撤销历史。普通、展开和专注模式改变容器布局。源码模式显示编辑器中的原文。文档大纲、折叠章节与长材料卡片为同一份草稿提供不同的浏览方式。卡片名称和折叠状态不进入发送文本。材料视图、输入框和对话区分别处理滚动。
+
+**编辑前重新核对位置。** 工具栏根据光标和选区识别列表、表格与代码块。查找跳过原生引用，确认批量替换时核对草稿内容和会话，按一次编辑写回。表格操作保留表头，删除非空行列前提供核对机会。外部表格转成 Markdown 时，保留原文和取消也是可选操作。
+
+**检查与投递分开。** 打开「发送前检查」才按行匹配围栏、表格、占位符和重复段落。原生引用只使用能核对的记录。用户选择定位或忽略，DSH 的发送、排队和插话逻辑不受提醒影响。
+
+**历史引用是可选功能。** Prompt Reader 独立显示有完整原文的历史消息。两款插件同时启用时，Composer Live 在合适的消息旁加上「引用到草稿」。主动点击后核对源码和选区，插入普通 Markdown 引用。这个动作不复制附件，也不创建 DSH 原生文件引用。
+
+## 光标和选择
 
 阅读层位于官方输入框旁。文本映射使用与浏览器选区相同的 UTF-16 位置。段落、链接、表格单元格和任务框保留各自的原文范围。点击排版文字时，先核对原文是否刚被修改，再将可见位置换回官方选区。编辑链接或任务时先检查草稿，再向官方输入框提交一次局部替换。打字时将原生选区的焦点与阅读层的光标对齐，宿主按同一位置滚动。中文组字由原生编辑器处理，阅读层从原生选区和正文取出当前拼音。
 
@@ -8,7 +20,7 @@
 
 从 0.6.6 起，纯文本始终显示原生文字，避免拼音组字前后切换两个相差半像素的文字层。阅读层重建时，会恢复内容未变的代码块与表格的横向滚动位置。
 
-本文面向想理解、修改或给本插件提交 PR 的人。全部结论来自对 dsh 0.1.5 客户端源码与真实 DOM 的实测（Chromium + Lexical 0.49）。
+下文保留早期字符定位方案的实现记录。原始实验基于 DSH 0.1.5 和 Chromium。1.0 的阅读层与兼容性请结合[使用指南](./guide.zh-CN.md#compatibility)查看。
 
 ---
 
@@ -187,11 +199,11 @@ dsh 0.1.5 前端是 CSS Modules——类名全带随机 hash（每次构建变�
 
 ## 9. 测试体系
 
-### 单测（test-live.cjs，188 项）
+### 单测（test-live.cjs，694 项）
 
 纯函数层：行渲染、围栏状态机、语法高亮、字体栈合成、键盘判定、粘贴判定、chip 投影、锚表逻辑。无浏览器依赖，毫秒级跑完。
 
-### E2E（e2e/，53 场景 × 10 不变量）
+### E2E（e2e/，204 个通用场景）
 
 单测测不了坐标、行距、视觉位置——E2E 在真实浏览器里测。设计思想：**复刻真实输入形态 + 独立投影交叉验证 + 只测真实视觉位置**。
 
