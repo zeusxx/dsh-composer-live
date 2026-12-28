@@ -53,7 +53,7 @@ function installComposerFactory(candidate, marker, captureRequire, pair) {
 
 // 只替换独立测试页上的客户端工厂，保留宿主加载器的注册参数。
 export function composerClientOverride(source, { captureRequire = false, pair = false } = {}) {
-	if (source == null) return { script: `(${installComposerFactory.toString()})(null, null, ${captureRequire});` };
+	if (source == null) return { script: `(${installComposerFactory.toString()})(null, null, ${captureRequire}, ${pair});` };
 	const marker = createHash("sha256").update(source).digest("hex");
 	const call = "window.__ModuleLoader__.load({";
 	if (source.split(call).length !== 2) throw new Error("找不到唯一的 Composer Live 客户端注册入口");

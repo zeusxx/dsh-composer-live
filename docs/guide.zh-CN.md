@@ -1,10 +1,10 @@
 # Composer Live 1.0 使用指南
 
-[安装](https://github.com/zeusxx/dsh-composer-live/blob/v1.0.0/README.zh-CN.md#安装) · [复制示例](./markdown-prompt.md) · [快捷键](#keys) · [兼容范围](#compatibility) · [English](./guide.md)
+[安装](https://github.com/zeusxx/dsh-composer-live/blob/v1.0.1/README.zh-CN.md#安装) · [复制示例](https://github.com/zeusxx/dsh-composer-live/blob/v1.0.1/docs/markdown-prompt.md) · [快捷键](#keys) · [兼容范围](#compatibility) · [English](https://github.com/zeusxx/dsh-composer-live/blob/v1.0.1/docs/guide.md)
 
 用 **⋯ 更多** 打开写作工具。光标移入表格、列表或代码块，菜单也会提供对应操作。截图展示测试环境中的虚构草稿，配色和字体跟随 DSH。
 
-![编辑任务和时间表](https://raw.githubusercontent.com/zeusxx/dsh-composer-live/v1.0.0/docs/screenshots/overview.png)
+![编辑任务和时间表](https://raw.githubusercontent.com/zeusxx/dsh-composer-live/v1.0.1/docs/screenshots/overview.png)
 
 ## 长文写作与输入偏好
 
@@ -19,7 +19,7 @@
 
 偏好沿用当前浏览器的设置。原文粘贴与自动收起是两个独立选项。按 Ctrl/Cmd+Shift+V 可以临时跳过两者。以下快捷键说明以默认偏好为准。
 
-![专注模式与文档大纲](https://raw.githubusercontent.com/zeusxx/dsh-composer-live/v1.0.0/docs/screenshots/focus-line.png)
+![专注模式与文档大纲](https://raw.githubusercontent.com/zeusxx/dsh-composer-live/v1.0.1/docs/screenshots/focus-line.png)
 
 ## 发送前检查与历史引用
 
@@ -31,9 +31,11 @@
 
 同时启用 [Prompt Reader](https://github.com/zeusxx/dsh-prompt-reader) 后，带「查看源码」的历史消息会出现 **引用到草稿**。点它引用整条，也可以先选中一段。插件会核对原文，并在草稿光标处插入 Markdown 引用。已有选区保留内容，引用放在选区末尾。插入后不会自动发送，一次撤销即可恢复。
 
+1.0.1 将「查看源码」和「引用到草稿」并排显示。切换到源码后，左侧按钮变为「查看排版」。空间不足时两个按钮会分行显示。
+
 如果选区跨越排版标记，请切到历史消息的源码视图再选。没有完整源码入口的消息，包括部分纯文本、带附件或有遮罩的内容，不能直接引用。两款插件可分别使用。
 
-![只把旧要求中的一句话带入草稿](https://raw.githubusercontent.com/zeusxx/dsh-composer-live/v1.0.0/docs/screenshots/quote.png)
+![只把旧要求中的一句话带入草稿](https://raw.githubusercontent.com/zeusxx/dsh-composer-live/v1.0.1/docs/screenshots/quote.png)
 
 ## 长材料
 
@@ -43,7 +45,7 @@
 - 在材料的 **更多** 中可选原文、引用、代码块。剪贴板含可识别的富文本或 Markdown 时提供 Markdown，含网页表格或列数一致的制表符数据时提供表格。编辑原文或刷新后，以当时的正文作为转换起点。要跳过插件的粘贴处理，用 Ctrl/Cmd+Shift+V。
 - 同一标签页刷新时按草稿核对位置。卡片名称和折叠状态只保存在该标签页，不进入草稿。无法确认位置时直接显示原文。为保持输入流畅，未收起且没有材料卡片的超长草稿（30,000 个 UTF-16 代码单元起）使用原生文字显示。
 
-![原样收起访谈记录](https://raw.githubusercontent.com/zeusxx/dsh-composer-live/v1.0.0/docs/screenshots/material.png)
+![原样收起访谈记录](https://raw.githubusercontent.com/zeusxx/dsh-composer-live/v1.0.1/docs/screenshots/material.png)
 
 ## 表格编辑与 Excel
 
@@ -79,7 +81,7 @@
 - **Ctrl+B / Ctrl+I / Ctrl+E** 分别切换加粗、斜体和行内代码。选中完整正文，或连同两侧标记一起选中，再用一次相同命令即可取消这一层格式。撤销后恢复原文和选区。
 - **Ctrl+Enter / Cmd+Enter** 在列表、引用、表格和代码围栏中也交给 DSH，按宿主设置排队或插话。带 Alt 或混合修饰键时同样不会自动续写。
 
-![选区格式工具栏](https://raw.githubusercontent.com/zeusxx/dsh-composer-live/v1.0.0/docs/screenshots/selection-bar.png)
+![选区格式工具栏](https://raw.githubusercontent.com/zeusxx/dsh-composer-live/v1.0.1/docs/screenshots/selection-bar.png)
 
 ## 粘贴处理
 
@@ -100,7 +102,7 @@
 - 阅读区在代码块上方显示语言标签。原有浮层将围栏字符淡化，标签显示在起始围栏附近。
 - 代码块和行内代码使用局部等宽字体，前后的正文保留原有字体。
 
-![浅色模式下的代码块](https://raw.githubusercontent.com/zeusxx/dsh-composer-live/v1.0.0/docs/screenshots/prompt-preview.png)
+![浅色模式下的代码块](https://raw.githubusercontent.com/zeusxx/dsh-composer-live/v1.0.1/docs/screenshots/prompt-preview.png)
 
 ## 阅读排版
 
@@ -170,7 +172,8 @@
 
 | DSH 环境 | Composer Live 验证范围 |
 | --- | --- |
-| 网页版 0.2.2-rc.5，Windows Chrome | 1.0.0 通过 694 项单元测试、204 个通用浏览器场景及写作、检查、历史引用、表格、长材料、排版和性能专项。覆盖 390 像素窄窗口。 |
+| 网页版 0.2.2-rc.5，Windows Chrome | 1.0.1 通过 694 项单元测试、204 个通用浏览器场景及写作、检查、历史引用、表格、长材料和排版专项。覆盖 390 像素窄窗口。 |
+| 首次按键与性能 | 默认检查通过 6 项，共 7 项。扩选时的首次按键触发通知音频初始化，页面最长任务为 582 至 655 毫秒，超过 550 毫秒门槛。同一环境的 1.0.0 为 607 毫秒。将首次按键单独计时后，两版均通过 7 项检查。 |
 | 网页版 0.2.2-rc.5，Windows Edge | 通过写作与检查专项，含 390 像素窄窗口、快捷键及与 Prompt Reader 0.1.0 的联动。 |
 | 网页版 0.1.5-rc.2、0.2.0-rc.2、0.2.1-rc.5 | 仅在早期版本实测过 |
 | DSH 0.3.x | 本版未测 |
@@ -200,4 +203,4 @@
 
 如果图片位置或光标异常，用 `</>` 先确认原文。另一款插件接管了 Enter、Tab 或候选列表时，可在「更多 → 输入偏好」把这些按键交回 DSH。切换已发消息阅读器时，请先停用旧的阅读器。
 
-[说明首页](../README.zh-CN.md) · [排版原理](./architecture.md) · [反馈问题](https://github.com/zeusxx/dsh-composer-live/issues)
+[说明首页](https://github.com/zeusxx/dsh-composer-live/blob/v1.0.1/README.zh-CN.md) · [排版原理](https://github.com/zeusxx/dsh-composer-live/blob/v1.0.1/docs/architecture.md) · [反馈问题](https://github.com/zeusxx/dsh-composer-live/issues)

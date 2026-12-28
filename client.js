@@ -3165,6 +3165,7 @@ window.__ModuleLoader__.load({
 				bold: '<path d="M4 2.5h4.2a2.4 2.4 0 0 1 0 4.8H4zm0 4.8h4.8a2.6 2.6 0 0 1 0 5.2H4z"/>',
 				strike: '<path d="M12 4c-1-2-7-2.7-7 .5 0 2.3 5 2.5 6 4M4 12c1.5 2.5 8 2.4 7.5-1.3M2 8h12"/>',
 				more: '<path d="M3 8h.1M8 8h.1M13 8h.1" stroke-width="2.6"/>',
+				quote: '<path d="M2 4h4.5v4.5L4 12H2.5l1.6-3.5H2zM9.5 4H14v4.5L11.5 12H10l1.6-3.5H9.5z"/>',
 				italic: '<path d="M10.5 2.5h-4M9.5 13.5h-4M9.8 2.5L6.2 13.5"/>',
 				code: '<path d="M9.5 4L5.5 8l4 4M13 4L9 8l4 4"/>',
 				link: '<path d="M6.5 9.5l3-3M5 7L3.8 8.2a2.4 2.4 0 0 0 3.4 3.4L8.4 10.4M11 9l1.2-1.2a2.4 2.4 0 0 0-3.4-3.4L7.6 5.6"/>',
@@ -3468,13 +3469,26 @@ window.__ModuleLoader__.load({
 				.dsh-cl-focusbar span {margin-right:auto; color:var(--dsw-alias-label-secondary,inherit); font-variant-numeric:tabular-nums}
 				.dsh-cl-focus-host > .dsh-cl-focusbar {align-self:stretch;width:100%;min-height:34px}
 				.dsh-cl-focus-host > .dsh-cl-focusbar > :is(select,button) {flex-shrink:0}
-				.dpr-reader .dsh-cl-quote,.dsh-cl-quote-limit {
-					display:inline-flex;align-items:center;gap:4px;cursor:pointer;min-height:30px;
-					background:transparent;color:inherit;border:1px solid var(--dsw-alias-border-l3,currentColor);
-					border-radius:8px;padding:3px 9px;font:inherit;
+				.dpr-reader > .dpr-tools:has(> .dsh-cl-quote-to-draft) {
+					flex-wrap:wrap;gap:4px 6px;
 				}
-				.dsh-cl-quote-limit {position:fixed;z-index:160;background:var(--dsw-alias-bg-layer-1,Canvas);color:var(--dsw-alias-label-primary,CanvasText);font-size:13px}
-				.dpr-reader .dsh-cl-quote:hover {background:color-mix(in srgb,currentColor 9%,transparent)}
+				.dpr-tools > .dsh-cl-quote-to-draft {
+					appearance:none;display:inline-flex;align-items:center;justify-content:center;
+					gap:5px;flex:none;font:inherit;cursor:pointer;padding:0 7px;min-height:30px;
+					background:transparent;color:inherit;border:none;border-radius:6px;white-space:nowrap;
+				}
+				.dpr-tools > .dsh-cl-quote-to-draft svg {width:16px;height:16px}
+				.dpr-tools > .dsh-cl-quote-to-draft:hover {background:color-mix(in srgb,currentColor 10%,transparent)}
+				.dpr-tools > .dsh-cl-quote-to-draft:focus-visible {outline:2px solid currentColor;outline-offset:-2px}
+				@media (max-width:600px), (pointer:coarse) {
+					.dpr-tools > .dsh-cl-quote-to-draft {min-height:36px;min-width:36px}
+				}
+				.dsh-cl-quote-limit {
+					display:inline-flex;align-items:center;gap:4px;cursor:pointer;min-height:30px;
+					border:1px solid var(--dsw-alias-border-l3,currentColor);border-radius:8px;padding:3px 9px;
+					position:fixed;z-index:160;background:var(--dsw-alias-bg-layer-1,Canvas);
+					color:var(--dsw-alias-label-primary,CanvasText);font:inherit;font-size:13px;
+				}
 				.dsh-cl-writing {
 					position:fixed;z-index:160;right:12px;top:12px;margin:0;padding:12px;border-radius:12px;
 					width:min(334px,calc(100vw - 24px));box-sizing:border-box; max-height:min(58dvh,520px);
@@ -3612,6 +3626,15 @@ window.__ModuleLoader__.load({
 			view.parentElement?.classList.remove("dsh-cl-reading-on");
 			clearReadingOffset(view);
 			if (card.__dshClReadCaret) card.__dshClReadCaret.hidden = true;
+		}
+
+		function unmountReading(card) {
+			hideReading(card);
+			card.__dshClReading?.remove();
+			card.__dshClReadCaret?.remove();
+			// 宿主可能在插件重新启用时复用原输入卡，不能继续向已移除的节点绘制。
+			card.__dshClReading = null;
+			card.__dshClReadCaret = null;
 		}
 
 		function editReadingRange(card, input, original, start, end, text) {
@@ -3984,12 +4007,7 @@ window.__ModuleLoader__.load({
 		function syncReading(card, input, composition) {
 			const src = composition?.src ?? card.__dshClSrc;
 			const epoch = card.__dshClReading;
-			if (epoch && epoch.__input !== input) {
-				hideReading(card);
-				epoch.remove();
-				card.__dshClReadCaret?.remove();
-				card.__dshClReading = null;
-			}
+			if (epoch && epoch.__input !== input) unmountReading(card);
 			const state = input.__clMaterials;
 			let items = composition && state ? rebaseMaterials(state.items, state.text, src) : state?.items || [];
 			let chapters = chapterItems(input,src);
@@ -6450,9 +6468,10 @@ window.__ModuleLoader__.load({
 				toast(card,selected ? "已引用选中文字" : "已引用原文");
 			}
 			function attach(el) {
-				if (el.querySelector(".dsh-cl-quote") || !verified(el.parentElement)) return;
+				if (el.querySelector(".dsh-cl-quote-to-draft") || !verified(el.parentElement)) return;
 				const button = writingButton("引用到草稿",()=>insert(el.parentElement).catch(()=>toast(findCard(),limited)));
-				button.className = "dsh-cl-quote";
+				button.className = "dsh-cl-quote-to-draft";
+				button.insertAdjacentHTML("afterbegin",iconSvg("quote"));
 				button.title = "引用本条原文或选中文字，不发送";
 				el.append(button);
 			}
@@ -6496,7 +6515,7 @@ window.__ModuleLoader__.load({
 				controller.abort();
 				watch.disconnect();
 				hint?.remove();
-				document.querySelectorAll(".dsh-cl-quote").forEach(button=>button.remove());
+				document.querySelectorAll("button.dsh-cl-quote-to-draft").forEach(button=>button.remove());
 			};
 		}
 
@@ -6639,9 +6658,7 @@ window.__ModuleLoader__.load({
 						card.__clFocusMode?.close();
 						if (card.__dshClFloat) { card.__dshClFloat.remove(); card.__dshClFloat = null; }
 						card.removeAttribute(READY_KEY);
-						hideReading(card);
-						card.__dshClReading?.remove();
-						card.__dshClReadCaret?.remove();
+						unmountReading(card);
 						card.__dshClLinkDialog?.close();
 						card.__clMaterialDialog?.close();
 						// v0.2.14：工具栏在 card 外（父容器内），先引用/父容器找，找不到再全局兜底

@@ -1,10 +1,10 @@
 # Composer Live 1.0 guide
 
-[Installation](https://github.com/zeusxx/dsh-composer-live/blob/v1.0.0/README.md#installation) · [Examples](./markdown-prompt.md) · [Shortcuts](#keys) · [Compatibility](#compatibility) · [简体中文](./guide.zh-CN.md)
+[Installation](https://github.com/zeusxx/dsh-composer-live/blob/v1.0.1/README.md#installation) · [Examples](https://github.com/zeusxx/dsh-composer-live/blob/v1.0.1/docs/markdown-prompt.md) · [Shortcuts](#keys) · [Compatibility](#compatibility) · [简体中文](https://github.com/zeusxx/dsh-composer-live/blob/v1.0.1/docs/guide.zh-CN.md)
 
 Open **⋯ More** for writing tools. Click in a table, list or code block for actions specific to that content. These screenshots use fictional examples and the active DSH theme. The controls in this demo are in Chinese.
 
-![Tasks and a schedule in one draft](https://raw.githubusercontent.com/zeusxx/dsh-composer-live/v1.0.0/docs/screenshots/overview-en.png)
+![Tasks and a schedule in one draft](https://raw.githubusercontent.com/zeusxx/dsh-composer-live/v1.0.1/docs/screenshots/overview-en.png)
 
 ## Long drafts and input preferences
 
@@ -19,7 +19,7 @@ The existing **⋯ More** menu includes these tools.
 
 Existing settings stay in this browser. Plain pasting and automatic folding are independent. Ctrl/Cmd+Shift+V bypasses both for a single paste. Shortcut descriptions below assume default settings.
 
-![Focus view and heading outline](https://raw.githubusercontent.com/zeusxx/dsh-composer-live/v1.0.0/docs/screenshots/focus-line.png)
+![Focus view and heading outline](https://raw.githubusercontent.com/zeusxx/dsh-composer-live/v1.0.1/docs/screenshots/focus-line.png)
 
 ## Reviewing a draft and quoting history
 
@@ -31,9 +31,11 @@ Open **⋯ More → 发送前检查** to review the current draft. Select a find
 
 With [Prompt Reader](https://github.com/zeusxx/dsh-prompt-reader) enabled, messages with **Show source** gain a **引用到草稿** button. Click it to insert the whole source as a Markdown quotation, or select part of the message first. The quote goes at the caret or after the draft selection, keeping the existing text. Undo once to remove it. Nothing is sent automatically.
 
+In 1.0.1 the source toggle sits beside the quote action. Both buttons move onto separate lines when the message is too narrow.
+
 For a selection spanning formatting markers, select it in the source view. Direct quoting requires a verifiable source. Some plain messages and messages containing attachments, masked text or incomplete references lack this control. Each plugin can run on its own.
 
-![Quote just one sentence from a previous message](https://raw.githubusercontent.com/zeusxx/dsh-composer-live/v1.0.0/docs/screenshots/quote-en.png)
+![Quote just one sentence from a previous message](https://raw.githubusercontent.com/zeusxx/dsh-composer-live/v1.0.1/docs/screenshots/quote-en.png)
 
 ## Long pastes
 
@@ -43,7 +45,7 @@ For a selection spanning formatting markers, select it in the source view. Direc
 - Choose the original text, a quotation or a code block. Markdown is available for recognized rich text or Markdown. Tables are available for HTML tables and consistent tab-separated columns. After editing or reloading, conversion starts from the current text. Ctrl/Cmd+Shift+V bypasses plugin paste handling.
 - Names and fold positions stay in the tab and never enter the draft. Reloading checks them against the draft. If a position cannot be verified, the editor shows the original text. Large drafts without cards use native display from 30,000 UTF-16 code units onward.
 
-![A folded 125-line transcript](https://raw.githubusercontent.com/zeusxx/dsh-composer-live/v1.0.0/docs/screenshots/material.png)
+![A folded 125-line transcript](https://raw.githubusercontent.com/zeusxx/dsh-composer-live/v1.0.1/docs/screenshots/material.png)
 
 ## Editing tables and pasting from Excel
 
@@ -79,7 +81,7 @@ Paste cells from Excel to use the first row as headers. Tab-separated text and c
 - **Ctrl+B / Ctrl+I / Ctrl+E** toggle bold, italic and inline code. Select the entire formatted text, with or without its markers, and repeat the same command to remove that layer. Undo restores both the source and the selection.
 - **Ctrl+Enter / Cmd+Enter** go to DSH, including in lists, quotes, tables and code fences. DSH chooses queue or steer according to its settings. Alt and mixed modifiers also bypass automatic continuation.
 
-![Optional selection toolbar](https://raw.githubusercontent.com/zeusxx/dsh-composer-live/v1.0.0/docs/screenshots/selection-bar.png)
+![Optional selection toolbar](https://raw.githubusercontent.com/zeusxx/dsh-composer-live/v1.0.1/docs/screenshots/selection-bar.png)
 
 ## Paste handling
 
@@ -99,7 +101,7 @@ Paste cells from Excel to use the first row as headers. Tab-separated text and c
 - The reading view shows a language label above the code. The earlier overlay dims the fences and puts the label near the opening fence.
 - Code blocks and inline code use a local monospace font. The surrounding prose retains its usual typeface.
 
-![TypeScript in dark mode](https://raw.githubusercontent.com/zeusxx/dsh-composer-live/v1.0.0/docs/screenshots/code-block.png)
+![TypeScript in dark mode](https://raw.githubusercontent.com/zeusxx/dsh-composer-live/v1.0.1/docs/screenshots/code-block.png)
 
 ## Reading layout
 
@@ -173,7 +175,8 @@ The composer reads colors from the DSH message renderer. Prose, links, inline co
 
 | DSH environment | Composer Live coverage |
 | --- | --- |
-| Web 0.2.2-rc.5, Windows Chrome | 1.0.0 passed 694 unit tests, 204 general browser scenarios, and dedicated checks for writing, review, quotes, tables, long pastes, layout and performance. Includes a 390 px window. |
+| Web 0.2.2-rc.5, Windows Chrome | 1.0.1 passed 694 unit tests, 204 general browser scenarios and dedicated checks for writing, review, quotes, tables, long pastes and layout. Includes a 390 px window. |
+| First keystroke and performance | Six of seven default checks passed. When the first selection keystroke initialized notification audio, the longest page task took 582–655 ms against a 550 ms limit. Version 1.0.0 measured 607 ms on the same machine. Both versions passed all seven checks when the first keystroke was timed separately. |
 | Web 0.2.2-rc.5, Windows Edge | Passed writing and review checks, including a 390 px window, keyboard shortcuts and integration with Prompt Reader 0.1.0. |
 | Web 0.1.5-rc.2, 0.2.0-rc.2, 0.2.1-rc.5 | Tested with earlier releases only |
 | DSH 0.3.x | Untested for this version |
@@ -197,4 +200,4 @@ Tests used sample messages and a simulated queue layout. No live messages were s
 
 Switch to `</>` to inspect the source if the caret or an attachment appears out of place. When another plugin changes Enter, Tab or completion, return those keys to DSH in input preferences. Disable other sent-message renderers before enabling Prompt Reader.
 
-[Home](../README.md) · [Architecture](./architecture.md) · [Report an issue](https://github.com/zeusxx/dsh-composer-live/issues)
+[Home](https://github.com/zeusxx/dsh-composer-live/blob/v1.0.1/README.md) · [Architecture](https://github.com/zeusxx/dsh-composer-live/blob/v1.0.1/docs/architecture.md) · [Report an issue](https://github.com/zeusxx/dsh-composer-live/issues)

@@ -2,6 +2,27 @@
 
 > 更新日志以中文记录。Changelog entries are written in Chinese.
 
+## 1.0.1（2026-12-28）
+
+**Composer Live + [Prompt Reader](https://github.com/zeusxx/dsh-prompt-reader)** · 在旧消息里选一句话，点「引用到草稿」，就能接着写。
+
+![从已发消息中选一句话，引用到新草稿](https://raw.githubusercontent.com/zeusxx/dsh-composer-live/v1.0.1/docs/screenshots/demo.gif)
+
+- 修复与 Prompt Reader 一起使用时，「引用到草稿」左侧出现竖线、遮住「查看源码」或「查看排版」末字的问题。正文引用块的竖线保留。
+- 两个按钮使用一致的图标尺寸、间距、悬停和键盘焦点样式，空间不足时换行。更新中英文联动截图和动图。
+- 修复同一页面停用并重新启用 Composer Live 后，草稿排版和光标可能消失的问题。重新启用时会为当前输入框恢复排版，保留草稿内容。
+
+- Fixed a stray line over Prompt Reader’s source toggle. Both actions now share the same hover and focus styles and wrap on narrow screens. Markdown blockquotes keep their left border.
+- Re-enabling Composer Live now restores the visible draft and caret without a page reload.
+
+在 DSH 网页版的运行环境中安装，然后重启网页服务并刷新页面。Install in your DSH Web environment, restart the service and refresh the page.
+
+```sh
+dsh plugin --profile web add dsh-composer-live@1.0.1
+```
+
+[中文使用说明](https://github.com/zeusxx/dsh-composer-live/blob/v1.0.1/README.zh-CN.md) · [English quick start](https://github.com/zeusxx/dsh-composer-live/blob/v1.0.1/README.md) · [npm](https://www.npmjs.com/package/dsh-composer-live/v/1.0.1) · [测试范围与首次按键性能记录](https://github.com/zeusxx/dsh-composer-live/blob/v1.0.1/docs/guide.zh-CN.md#compatibility)
+
 ## 1.0.0（2026-12-27）
 
 **Write in Composer Live. Bring earlier instructions back with [Prompt Reader](https://github.com/zeusxx/dsh-prompt-reader).** This release includes every change since the public 0.6.10 build. Both plugins work independently.

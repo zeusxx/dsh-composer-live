@@ -1,6 +1,6 @@
 # 周末读书会 · Saturday book club
 
-[中文安装](../README.zh-CN.md#安装) · [English setup](../README.md#installation) · [English example](#english)
+[中文安装](https://github.com/zeusxx/dsh-composer-live/blob/v1.0.1/README.zh-CN.md#安装) · [English setup](https://github.com/zeusxx/dsh-composer-live/blob/v1.0.1/README.md#installation) · [English example](#english)
 
 ## 演示同款草稿
 
@@ -23,7 +23,7 @@
 2. 打开 **⋯ 更多 → 发送前检查**。点第 5 行的提醒，把 `{{日期}}` 换成实际日期。勾掉任务，再检查一次。
 3. 试着把「报名方式」和「温馨提示」写成两个二级标题，点 **⋯ 更多 → 文档大纲** 跳转。
 
-![定位漏填的日期](https://raw.githubusercontent.com/zeusxx/dsh-composer-live/v1.0.0/docs/screenshots/check.png)
+![定位漏填的日期](https://raw.githubusercontent.com/zeusxx/dsh-composer-live/v1.0.1/docs/screenshots/check.png)
 
 ## 引用一条旧要求
 
@@ -36,7 +36,7 @@
 请压缩到 100 字以内，语气轻松一点。
 ```
 
-![从旧消息中引用一句话](https://raw.githubusercontent.com/zeusxx/dsh-composer-live/v1.0.0/docs/screenshots/quote.png)
+![从旧消息中引用一句话](https://raw.githubusercontent.com/zeusxx/dsh-composer-live/v1.0.1/docs/screenshots/quote.png)
 
 ## English
 
@@ -59,7 +59,7 @@ Turn this schedule into a **short invitation**.
 2. Open **⋯ → 发送前检查** (Review). Follow the reminder to line 5, replace `{{date}}`, tick the task and check again.
 3. With [Prompt Reader](https://github.com/zeusxx/dsh-prompt-reader) enabled, place the cursor in a new draft. Select a sentence in the source of a previous message and click **引用到草稿** (Quote to draft). Undo once to return to the original draft.
 
-![A reminder inserted between the new heading and the brief](https://raw.githubusercontent.com/zeusxx/dsh-composer-live/v1.0.0/docs/screenshots/quote-en.png)
+![A reminder inserted between the new heading and the brief](https://raw.githubusercontent.com/zeusxx/dsh-composer-live/v1.0.1/docs/screenshots/quote-en.png)
 
 ## 代码审查 · Code review
 
@@ -79,6 +79,6 @@ const firstBook = (titles: string[]) => {
 ~~~
 ````
 
-![TypeScript and a task list in a light theme](https://raw.githubusercontent.com/zeusxx/dsh-composer-live/v1.0.0/docs/screenshots/prompt-preview.png)
+![TypeScript and a task list in a light theme](https://raw.githubusercontent.com/zeusxx/dsh-composer-live/v1.0.1/docs/screenshots/prompt-preview.png)
 
-[中文指南](./guide.zh-CN.md) · [English guide](./guide.md)
+[中文指南](https://github.com/zeusxx/dsh-composer-live/blob/v1.0.1/docs/guide.zh-CN.md) · [English guide](https://github.com/zeusxx/dsh-composer-live/blob/v1.0.1/docs/guide.md)
