@@ -940,6 +940,10 @@ t('电子表格识别引号',materialTable('甲\t乙\n1\t"2"'),'| 甲 | 乙 |\n|
   t('表格外不换格',tableAt(src,0),null);
   t('列数不齐报行号',tableAt(src.replace('| 001 | 二 |','| 001 |'),at('甲')).invalid,4);
   t('省略两侧竖线',tableChange('a|b\n---|---\nx|y',2,'next').start,12);
+  const compact='甲|乙\n:-|-:\n001|A';
+  t('紧凑分隔线兼容已发消息',tableAt(compact,2).alignments,['left','right']);
+  t('紧凑表格可换格',tableChange(compact,2,'next').start,compact.indexOf('001'));
+  t('普通管道不是分隔线',tableAt('a|b\nx|-:\n001|A',2),null);
   const win=src.replace(/\n/g,'\r\n');
   t('保留 Windows 换行',tableChange(win,win.indexOf('001'),'above').text,edit('above').text.replace(/\n/g,'\r\n'));
   t('行内代码和转义竖线',tableAt('| a | b |\n| --- | --- |\n| a\\|b | \x60a|b\x60 |',2).rows[1].length,2);
@@ -1007,6 +1011,37 @@ t('电子表格识别引号',materialTable('甲\t乙\n1\t"2"'),'| 甲 | 乙 |\n|
   t('不覆盖已有原生引用',quoteHistory(s,1,"甲").text,"甲\n> 甲\n"+CHIP+"甲甲");
 }
 
+{
+  const {historyInsertion:take}=mod._writing;
+  const table="| 序号 | 说明 |\n| --- | --- |\n| 007 | a\\|b |";
+  const code="~~~~js info\n```\n~~~~";
+  t('原样带回表格',take('甲乙',1,table).text,"甲\n\n"+table+"\n\n乙");
+  t('保留空行和缩进',take("甲\n\n乙",2,"  # 早\r\n  晚").text,"甲\n\n  # 早\n  晚\n\n乙");
+  t('空草稿不添换行',take("",0,code).text,code);
+  t('引用节点保持顺序',take(CHIP+"字"+CHIP,1,"表").text,CHIP+"\n\n表\n\n字"+CHIP);
+  t('不拆表格',take(table,3,"示例"),null);
+  t('不拆紧凑表格',take("甲|乙\n:-|-:\n1|2",1,"示例"),null);
+  t('不拆 Windows 换行',take("甲\r\n乙",2,"示例"),null);
+  t('允许追加到表格之后',take(table,table.length,"示例").text,table+"\n\n示例");
+  t('不拆围栏',take(code,6,"示例"),null);
+  t('不插未闭合围栏',take("```\na",5,"示例"),null);
+  t('不截断字符',take("🌱",1,"示例"),null);
+  t('不注入引用占位符',take("",0,"a"+CHIP),null);
+  t('拒绝负位置',take("abc",-1,"示例"),null);
+  t('拒绝越界',take("abc",4,"示例"),null);
+  t('空片段跳过',take("abc",1,""),null);
+}
+{
+  const {draftContents:items}=mod._writing;
+  const src="# 同名\r\n\r\n| x | y |\r\n| --- | --- |\r\n| 1 | 2 |\r\n\r\n~~~~js extra\r\n## fake\r\n~~~~\r\n## 同名\r\n- [ ] a\r\n  - [X] b\r\n\r\nend";
+  t("跨块目录顺序", items(src).map(b=>[b.kind,b.line]),[["section",1],["table",3],["code",7],["section",10],["tasks",11]]);
+  t("同名标题的位置", items(src)[3].at,src.lastIndexOf("同名"));
+  t("目录计数",items(src).map(b=>b.title),["同名","表格 · 1 × 2","js · 1 行","同名","清单 · 1/2"]);
+  t("不完整代码无目录",items("~~~\n# 示例\n- [ ] 伪任务"),[]);
+  t("不展开引用",items("> # 标题\n> - [x] 内容"),[]);
+  t("最后一段长文本可能有要求",items("导言\n\n"+"log\n".repeat(300)+"请核对").length,0);
+  t("大纲可定位长日志",items("记事\n\n"+"log\n".repeat(300)+"\n最后").map(b=>b.title),["材料 · 300 行"]);
+}
 const twin=[{id:1,start:1,end:3},{id:2,start:3,end:5}];
 const shift=(text,selection)=>rebaseMaterials(twin,'前甲乙甲乙后',text,selection);
 t('删除相同的第一段',shift('前甲乙后',{start:1,end:3}),[{id:2,start:1,end:3}]);

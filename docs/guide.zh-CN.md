@@ -1,10 +1,10 @@
-# Composer Live 1.0 使用指南
+# Composer Live 1.1 使用指南
 
-[安装](https://github.com/zeusxx/dsh-composer-live/blob/v1.0.1/README.zh-CN.md#安装) · [复制示例](https://github.com/zeusxx/dsh-composer-live/blob/v1.0.1/docs/markdown-prompt.md) · [快捷键](#keys) · [兼容范围](#compatibility) · [English](https://github.com/zeusxx/dsh-composer-live/blob/v1.0.1/docs/guide.md)
+[安装](https://github.com/zeusxx/dsh-composer-live/blob/v1.1.0/README.zh-CN.md#安装) · [复制示例](https://github.com/zeusxx/dsh-composer-live/blob/v1.1.0/docs/markdown-prompt.md) · [快捷键](#keys) · [兼容范围](#compatibility) · [English](https://github.com/zeusxx/dsh-composer-live/blob/v1.1.0/docs/guide.md)
 
 用 **⋯ 更多** 打开写作工具。光标移入表格、列表或代码块，菜单也会提供对应操作。截图展示测试环境中的虚构草稿，配色和字体跟随 DSH。
 
-![编辑任务和时间表](https://raw.githubusercontent.com/zeusxx/dsh-composer-live/v1.0.1/docs/screenshots/overview.png)
+![编辑任务和时间表](https://raw.githubusercontent.com/zeusxx/dsh-composer-live/v1.1.0/docs/screenshots/overview.png)
 
 ## 长文写作与输入偏好
 
@@ -13,13 +13,13 @@
 | 操作 | 用法 |
 | --- | --- |
 | 专注模式 | 在同一个输入框内选择窄、中、宽三档，并查看全文字符数和行数。退出后恢复原来的普通或展开模式。 |
-| 文档大纲 | 按标题层级和行号跳转。折叠只改变当前显示，全文仍会发送。光标进入隐藏内容时会展开。源码模式下显示全文。 |
+| 文档大纲 | 按行号和标题层级定位，或直达表格、清单、代码块和长材料。点「跳到末尾」查看最后一句，再选「返回原处」。折叠只改变显示，全文仍会发送。 |
 | 查找替换 | 按字面匹配当前草稿，前后跳转或替换本处。全部替换前先预览，确认后可以一次撤销。匹配不会跨过原生引用。 |
 | 输入偏好 | 可加开浮动工具栏、默认显示源码、将 Enter 和 Tab 交回 DSH，或设置原文粘贴、长材料折叠与阈值。「恢复默认设置」后点「保存」才生效。 |
 
 偏好沿用当前浏览器的设置。原文粘贴与自动收起是两个独立选项。按 Ctrl/Cmd+Shift+V 可以临时跳过两者。以下快捷键说明以默认偏好为准。
 
-![专注模式与文档大纲](https://raw.githubusercontent.com/zeusxx/dsh-composer-live/v1.0.1/docs/screenshots/focus-line.png)
+![专注模式与文档大纲](https://raw.githubusercontent.com/zeusxx/dsh-composer-live/v1.1.0/docs/screenshots/focus-line.png)
 
 ## 发送前检查与历史引用
 
@@ -29,13 +29,20 @@
 - 核对以空行分开的普通长段落，至少 120 个字符、内容逐字相同时才提醒。只比较本次草稿。
 - 只有 DSH 的原生引用记录标记不可用，或相同草稿中同一位置的原生引用目标与上次检查不同，才会提示。手写的 @、邮箱和路径不参与判断。
 
-同时启用 [Prompt Reader](https://github.com/zeusxx/dsh-prompt-reader) 后，带「查看源码」的历史消息会出现 **引用到草稿**。点它引用整条，也可以先选中一段。插件会核对原文，并在草稿光标处插入 Markdown 引用。已有选区保留内容，引用放在选区末尾。插入后不会自动发送，一次撤销即可恢复。
+### 在旧消息里开始第二稿
 
-1.0.1 将「查看源码」和「引用到草稿」并排显示。切换到源码后，左侧按钮变为「查看排版」。空间不足时两个按钮会分行显示。
+搭配 [Prompt Reader 0.2.0](https://github.com/zeusxx/dsh-prompt-reader/blob/v0.2.0/README.zh-CN.md) 时，先在当前草稿里放好光标。已有选区的文字会保留，新内容放在选区末尾。
 
-如果选区跨越排版标记，请切到历史消息的源码视图再选。没有完整源码入口的消息，包括部分纯文本、带附件或有遮罩的内容，不能直接引用。两款插件可分别使用。
+| 想做什么 | 在旧消息里怎么操作 |
+| --- | --- |
+| 沿用原话 | 选中文字后点「引用到草稿」。跨过格式标记时，先切到源码再选。 |
+| 编辑一块内容 | 点标题旁的三个点，或表格、清单、代码上方的按钮，再选「带回编辑」。前后的段落会自动分开，所有插入内容都能一次撤销。 |
+| 只跟进未完成项 | 在清单菜单先预览，再确认带回。勾选状态来自历史消息，已完成的上级任务只保留名称。 |
+| 核对改动 | 点「与草稿对比」，选择草稿选区、整个草稿或对应的块。表头和首列能逐行核对时，R2 C2 表示第二个数据行的第二列。重复或错位时，按行显示差异。 |
 
-![只把旧要求中的一句话带入草稿](https://raw.githubusercontent.com/zeusxx/dsh-composer-live/v1.0.1/docs/screenshots/quote.png)
+不会自动发送、回写旧消息或另存对比内容。关闭后再打开会按当前草稿重新比较。草稿变化、输入法组字或光标处于另一张表或代码块时，请先完成编辑并移出该块，再重新打开菜单。附件、遮罩和不完整的引用不会被拼成原文。
+
+![只带回活动表并保留已有草稿](https://raw.githubusercontent.com/zeusxx/dsh-composer-live/v1.1.0/docs/screenshots/quote.png)
 
 ## 长材料
 
@@ -45,7 +52,7 @@
 - 在材料的 **更多** 中可选原文、引用、代码块。剪贴板含可识别的富文本或 Markdown 时提供 Markdown，含网页表格或列数一致的制表符数据时提供表格。编辑原文或刷新后，以当时的正文作为转换起点。要跳过插件的粘贴处理，用 Ctrl/Cmd+Shift+V。
 - 同一标签页刷新时按草稿核对位置。卡片名称和折叠状态只保存在该标签页，不进入草稿。无法确认位置时直接显示原文。为保持输入流畅，未收起且没有材料卡片的超长草稿（30,000 个 UTF-16 代码单元起）使用原生文字显示。
 
-![原样收起访谈记录](https://raw.githubusercontent.com/zeusxx/dsh-composer-live/v1.0.1/docs/screenshots/material.png)
+![原样收起访谈记录](https://raw.githubusercontent.com/zeusxx/dsh-composer-live/v1.1.0/docs/screenshots/material.png)
 
 ## 表格编辑与 Excel
 
@@ -81,7 +88,7 @@
 - **Ctrl+B / Ctrl+I / Ctrl+E** 分别切换加粗、斜体和行内代码。选中完整正文，或连同两侧标记一起选中，再用一次相同命令即可取消这一层格式。撤销后恢复原文和选区。
 - **Ctrl+Enter / Cmd+Enter** 在列表、引用、表格和代码围栏中也交给 DSH，按宿主设置排队或插话。带 Alt 或混合修饰键时同样不会自动续写。
 
-![选区格式工具栏](https://raw.githubusercontent.com/zeusxx/dsh-composer-live/v1.0.1/docs/screenshots/selection-bar.png)
+![选区格式工具栏](https://raw.githubusercontent.com/zeusxx/dsh-composer-live/v1.1.0/docs/screenshots/selection-bar.png)
 
 ## 粘贴处理
 
@@ -102,7 +109,7 @@
 - 阅读区在代码块上方显示语言标签。原有浮层将围栏字符淡化，标签显示在起始围栏附近。
 - 代码块和行内代码使用局部等宽字体，前后的正文保留原有字体。
 
-![浅色模式下的代码块](https://raw.githubusercontent.com/zeusxx/dsh-composer-live/v1.0.1/docs/screenshots/prompt-preview.png)
+![浅色模式下的代码块](https://raw.githubusercontent.com/zeusxx/dsh-composer-live/v1.1.0/docs/screenshots/prompt-preview.png)
 
 ## 阅读排版
 
@@ -172,17 +179,16 @@
 
 | DSH 环境 | Composer Live 验证范围 |
 | --- | --- |
-| 网页版 0.2.2-rc.5，Windows Chrome | 1.0.1 通过 694 项单元测试、204 个通用浏览器场景及写作、检查、历史引用、表格、长材料和排版专项。覆盖 390 像素窄窗口。 |
-| 首次按键与性能 | 默认检查通过 6 项，共 7 项。扩选时的首次按键触发通知音频初始化，页面最长任务为 582 至 655 毫秒，超过 550 毫秒门槛。同一环境的 1.0.0 为 607 毫秒。将首次按键单独计时后，两版均通过 7 项检查。 |
-| 网页版 0.2.2-rc.5，Windows Edge | 通过写作与检查专项，含 390 像素窄窗口、快捷键及与 Prompt Reader 0.1.0 的联动。 |
+| 网页版 0.2.2-rc.5，Windows Chrome | 写作、选区、表格、长材料、输入稳定性、性能与历史复用的主测环境。 |
+| 网页版 0.2.2-rc.5，Windows Edge | 双插件联动专项。窄屏检查使用浏览器窗口。 |
 | 网页版 0.1.5-rc.2、0.2.0-rc.2、0.2.1-rc.5 | 仅在早期版本实测过 |
-| DSH 0.3.x | 本版未测 |
+| DSH Web 0.3.0-rc.1、rc.4、rc.5 及 0.4.0-rc.1、rc.2 | 在隔离配置和本地模拟模型上验证双插件联动。 |
 | Mac 桌面应用 | 本版未测 |
 | Mac Safari | 本版未测 |
 | iPhone Safari | 本版未测 |
 | iPad Safari | 本版未测 |
 
-本轮使用虚构消息和模拟排队布局，未向真实会话投递。Cmd 和中文输入法组合事件由脚本模拟。Windows Excel 双向粘贴上次实测为 0.9.0，本轮复测了浏览器剪贴板。窄窗口只验证布局，触摸及软键盘仍需真机验证。
+本轮用隔离的 DSH 和本机模拟模型验证连续发送及排队，未向日常会话投递。Cmd 和中文组字由脚本模拟。实测从 Prompt Reader 0.2.0 复制 32 行 8 列到 Windows Excel，编号 `007` 和空单元格保持原样。输入框复测了浏览器剪贴板，Composer Live 与 Excel 双向粘贴上次实测为 0.9.0。窄窗口只验证布局，触摸及软键盘仍需真机验证。
 
 ## 环境要求
 
@@ -203,4 +209,4 @@
 
 如果图片位置或光标异常，用 `</>` 先确认原文。另一款插件接管了 Enter、Tab 或候选列表时，可在「更多 → 输入偏好」把这些按键交回 DSH。切换已发消息阅读器时，请先停用旧的阅读器。
 
-[说明首页](https://github.com/zeusxx/dsh-composer-live/blob/v1.0.1/README.zh-CN.md) · [排版原理](https://github.com/zeusxx/dsh-composer-live/blob/v1.0.1/docs/architecture.md) · [反馈问题](https://github.com/zeusxx/dsh-composer-live/issues)
+[说明首页](https://github.com/zeusxx/dsh-composer-live/blob/v1.1.0/README.zh-CN.md) · [排版原理](https://github.com/zeusxx/dsh-composer-live/blob/v1.1.0/docs/architecture.md) · [反馈问题](https://github.com/zeusxx/dsh-composer-live/issues)

@@ -1,8 +1,8 @@
 # dsh-composer-live 架构深读
 
-> Composer Live 1.0 keeps one DSH editor for typing, source view, focus mode, native references, attachments and undo. A separate reading surface maps headings, lists, links and table cells to source offsets. Review runs on demand. Optional Prompt Reader integration inserts a verified excerpt only when the user asks.
+> Composer Live 1.1 keeps one DSH editor for typing, source view, focus mode, native references, attachments and undo. The reading surface maps visible text to source offsets. Optional Prompt Reader actions insert a verified excerpt or compare an earlier block with the current draft on demand.
 
-## 1.0 的草稿与阅读层
+## 1.1 的草稿与阅读层
 
 **原文只有一份。** DSH 的 Lexical 编辑器保存当前 Markdown、选区、附件和撤销历史。普通、展开和专注模式改变容器布局。源码模式显示编辑器中的原文。文档大纲、折叠章节与长材料卡片为同一份草稿提供不同的浏览方式。卡片名称和折叠状态不进入发送文本。材料视图、输入框和对话区分别处理滚动。
 
@@ -10,7 +10,11 @@
 
 **检查与投递分开。** 打开「发送前检查」才按行匹配围栏、表格、占位符和重复段落。原生引用只使用能核对的记录。用户选择定位或忽略，DSH 的发送、排队和插话逻辑不受提醒影响。
 
-**历史引用是可选功能。** Prompt Reader 独立显示有完整原文的历史消息。两款插件同时启用时，Composer Live 在合适的消息旁加上「引用到草稿」。主动点击后核对源码和选区，插入普通 Markdown 引用。这个动作不复制附件，也不创建 DSH 原生文件引用。
+**从旧消息继续编辑。** Prompt Reader 按原始 Markdown 的位置划分章节、表格、清单与代码块。只有能核对原文的消息才开放联动。Composer Live 在对应的工具区提供草稿操作。两端通过元素上的版本化 Symbol 交换读取与编辑函数。卸载插件时清理这些函数和按钮。任何一端缺席时，另一端保留独立功能。
+
+- **引用到草稿** 为引用加上 `>`。**带回编辑** 插入原始 Markdown，保留围栏、转义和表格对齐。光标位置、草稿内容和会话在提交编辑前再次核对。整块内容按一次编辑写入，可以一次撤销。无法确认的目标会中止插入。
+- **与草稿对比** 按需读取草稿。用户可选择整份草稿、选中范围或其中一个块。表头一致、首列键唯一且顺序相同时可逐格核对。其余情况显示行差异。大段文字限制逐行匹配的工作量，并提示改为显示变动区间。对比不调用模型，也不另存历史。
+- **原生引用** 仍归 DSH 管理。工具区不从附件、遮罩或分段消息猜测完整原文。草稿里的文件引用不会被当成可粘贴的路径。
 
 ## 光标和选择
 
@@ -199,9 +203,9 @@ dsh 0.1.5 前端是 CSS Modules——类名全带随机 hash（每次构建变�
 
 ## 9. 测试体系
 
-### 单测（test-live.cjs，694 项）
+### 单测（test-live.cjs）
 
-纯函数层：行渲染、围栏状态机、语法高亮、字体栈合成、键盘判定、粘贴判定、chip 投影、锚表逻辑。无浏览器依赖，毫秒级跑完。
+覆盖行渲染、围栏状态机、语法高亮、字体、键盘、粘贴、原生引用的位置映射、草稿大纲、历史块插入和跨插件操作的保护条件。运行 `node test-live.cjs` 即可看到本次测试的数量和结果。
 
 ### E2E（e2e/，204 个通用场景）
 

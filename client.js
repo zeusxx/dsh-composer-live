@@ -2535,13 +2535,13 @@ window.__ModuleLoader__.load({
 			if (!lines[index + 1] || !lines[index + 1].text.includes("-")) return null;
 			const header = readingTableCells(lines[index]);
 			const divider = readingTableCells(lines[index + 1]);
-			if (!header?.length || divider?.length !== header.length || !divider.every(cell => /^:?-{3,}:?$/.test(cell.text))) return null;
+			if (!header?.length || divider?.length !== header.length || !divider.every(cell => /^:?-+:?$/.test(cell.text))) return null;
 			return { header, alignments: divider.map(({ text }) => text.endsWith(":") ? (text.startsWith(":") ? "center" : "right") : "left") };
 		}
 
 		// 表格视图、键盘和菜单共用分列规则。只在操作时定位，普通输入不额外扫描草稿。
 		function tableAt(text, pos) {
-			if (!text.includes("|") || !text.includes("---")) return null;
+			if (!text.includes("|") || !text.includes("-")) return null;
 			const lines = readingLines(text);
 			const at = lines.findIndex(line => line.end >= pos);
 			if (at < 0 || !lines[at].text.includes("|")) return null;
@@ -2949,9 +2949,7 @@ window.__ModuleLoader__.load({
 		}
 
 		// 工具只在打开时扫描原文。位置始终使用宿主的 UTF-16 偏移，引用节点占一位。
-		function draftOutline(text) {
-			const lines = readingLines(text);
-			const blocks = new Map(scanCodeBlocks(lines.map(l => l.text)).map(b => [b.start,b.end ?? lines.length]));
+		function draftOutline(text, lines=readingLines(text), blocks=outlineFences(lines)) {
 			const headings = [], stack = [];
 			for (let i = 0; i < lines.length; i++) {
 				if (blocks.has(i)) { i = blocks.get(i); continue; }
@@ -2968,6 +2966,73 @@ window.__ModuleLoader__.load({
 			return headings;
 		}
 
+		// Only for the outline. Fences with extra info strings are opaque too.
+		function outlineFences(lines) {
+			const blocks = new Map();
+			for (let i=0; i<lines.length; i++) {
+				const open = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(lines[i].text);
+				if (!open || (open[1][0]==="`" && open[2].includes("`"))) continue;
+				const start = i;
+				for (i++; i < lines.length; i++) {
+					const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(lines[i].text);
+					if (close?.[1].startsWith(open[1])) break;
+				}
+				blocks.set(start,i);
+			}
+			return blocks;
+		}
+
+		function draftContents(text) {
+			const lines = readingLines(text), fences = outlineFences(lines);
+			const items = draftOutline(text,lines,fences).map(h=>({...h,kind:"section"}));
+			const last = lines.findLastIndex(line=>line.text.trim());
+			const task = /^ *(?:[-+*]|\d{1,9}[.)])[ \t]+\[([ xX])\](?:[ \t]+|$)/;
+			for (let i=0; i<lines.length; i++) {
+				const {text:line,start} = lines[i];
+				const add = (kind,title) => items.push({kind,title,at:start,line:i+1});
+				if (fences.has(i)) {
+					const end = fences.get(i);
+					if (end < lines.length) {
+						const lang = line.replace(/^ {0,3}(`{3,}|~{3,})/,"").trim().split(/\s/)[0];
+						add("code",(lang || "原文")+" · "+(end-i-1)+" 行");
+					}
+					i = end;
+					continue;
+				}
+				const header = line.includes("|") && readingTableCells(lines[i]);
+				const divider = header && lines[i+1] && readingTableCells(lines[i+1]);
+				if (header?.length && divider?.length === header.length && divider.every(cell=>/^:?-+:?$/.test(cell.text))) {
+					let j=i+2;
+					while (j<lines.length && !fences.has(j) && !readingBlockKind(lines[j].text)
+						&& !listLineForOutline(lines[j].text) && readingTableCells(lines[j])) j++;
+					add("table","表格 · "+(j-i-2)+" × "+header.length);
+					i = j-1;
+				} else if (listLineForOutline(line)) {
+					let done=0, total=0, j=i;
+					for (;j<lines.length;j++) {
+						const value = lines[j].text;
+						if (fences.has(j) || (value.trim() && !listLineForOutline(value) && !/^[ \t]/.test(value))) break;
+						const m = task.exec(value);
+						if (m) { total++; if (m[1]!==" ") done++; }
+					}
+					if (total) add("tasks","清单 · "+done+"/"+total);
+					i = j-1;
+				} else if (line.trim() && !/^ {0,3}#{1,6}(?:[ \t]+|$)/.test(line)) {
+					const quote = readingBlockKind(line)==="quote";
+					let j = i+1;
+					while (j<lines.length && !fences.has(j) && lines[j].text.trim() &&
+						(quote ? readingBlockKind(lines[j].text)==="quote" : !readingBlockKind(lines[j].text)) &&
+						!(lines[j].text.includes("|") && readingTableHead(lines,j))) j++;
+					if ((j-i>=8 || lines[j-1].end-start>=640) && j-1<last) add("material","材料 · "+(j-i)+" 行");
+					i=j-1;
+				}
+			}
+			return items.sort((a,b)=>a.line-b.line);
+		}
+
+		function listLineForOutline(text) {
+			return /^ *(?:[-+*]|\d{1,9}[.)])[ \t]+/.test(text);
+		}
 		function findInDraft(text, query) {
 			const hits = [];
 			if (!query || query.includes(CHIP_CHAR)) return hits;
@@ -3505,6 +3570,8 @@ window.__ModuleLoader__.load({
 				.dsh-cl-writing .dsh-cl-hit {display:block;margin-bottom:9px;overflow-wrap:anywhere;font-size:13px;white-space:pre-wrap}
 				.dsh-cl-write-actions {display:grid;grid-template-columns:1fr 1fr}
 				.dsh-cl-outline-row {margin:4px 0}
+				.dsh-cl-block-row {margin:2px 0 2px 12px}
+				.dsh-cl-block-row button {width:100%; border-color:transparent; text-align:left; opacity:.88; overflow-wrap:anywhere}
 				.dsh-cl-outline-row button:first-child {flex:1;min-width:0;border-color:transparent;text-align:left;overflow-wrap:anywhere}
 				:is(.dsh-cl-writing,.dsh-cl-focusbar) button:enabled:hover,.dsh-cl-material [data-cl-chapter]:hover {background:color-mix(in srgb,currentColor 9%,transparent)}
 				.dsh-cl-writing button:disabled {opacity:.52}
@@ -3923,7 +3990,8 @@ window.__ModuleLoader__.load({
 		}
 
 		function hasReadingMarkup(src) {
-			return /(?:^[ \t]*(?:#{1,6}\s|>|[-+*]\s|\d+[.)]\s|[~`]{3}|:?-{3,}|[*_]{3}|\|)|[*_`~\[])/m.test(src);
+			return /(?:^[ \t]*(?:#{1,6}\s|>|[-+*]\s|\d+[.)]\s|[~`]{3}|:?-{3,}|[*_]{3}|\|)|[*_`~\[])/m.test(src) ||
+				(src.includes("|") && /^[ \t]*:?-+:?[ \t]*\|[ \t]*:?-+/m.test(src));
 		}
 
 		// 一枚引用只占一个原文位置。按原生节点定位，正文里粘贴的 U+FFFC 不是引用。
@@ -5157,15 +5225,38 @@ window.__ModuleLoader__.load({
 
 		function outlineTools(ui) {
 			const {input,card,text,panel,close,valid} = ui;
-			const headings = draftOutline(text);
-			if (!headings.length) { panel.append("用 # 加空格创建标题。"); return; }
+			const headings = draftContents(text);
+			const jumpTo = at => {
+				if (!valid()) return;
+				const from = ui.returnAt;
+				input.__clOutlineFrom = { session:ui.session, stamp:draftStamp(text), from };
+				close();
+				gotoDraft(card,input,at);
+			};
+			const previous = input.__clOutlineFrom;
+			const actions = document.createElement("div");
+			actions.className = "dsh-cl-write-actions";
+			const end = writingButton("跳到末尾",()=>jumpTo(text.length));
+			end.className = "dsh-cl-outline-end";
+			actions.append(end);
+			if (previous?.session === ui.session && previous.stamp === draftStamp(text)) {
+				const back = writingButton("返回原处",()=>jumpTo(previous.from));
+				back.className = "dsh-cl-outline-back";
+				actions.append(back);
+			}
+			panel.append(actions);
+			if (!headings.length) { panel.append("可按标题、表格、清单或代码块跳转。"); return; }
 			for (const h of headings) {
 				const row = document.createElement("div");
+				if (h.kind !== "section") {
+					row.className = "dsh-cl-block-row";
+					row.append(writingButton(h.line+" · "+h.title,()=>jumpTo(h.at)));
+					panel.append(row);
+					continue;
+				}
 				row.className = "dsh-cl-outline-row";
 				row.style.paddingInlineStart = (h.level-1)*10+"px";
-				const jump = writingButton(h.line+" · "+(h.title || "无标题"),() => {
-					if (valid()) { close(); gotoDraft(card,input,h.at); }
-				});
+				const jump = writingButton(h.line+" · "+(h.title || "无标题"),()=>jumpTo(h.at));
 				jump.title = "第 "+h.line+" 行 · "+h.level+" 级标题";
 				row.append(jump);
 				if (h.end > h.body) {
@@ -5301,7 +5392,7 @@ window.__ModuleLoader__.load({
 				if (!cells) width = 0;
 				else if (!width) {
 					const divider = lines[i+1] && readingTableCells(lines[i+1]);
-					if (divider?.length && divider.every(c=>/^:?-{3,}:?$/.test(c.text))) width = cells.length;
+					if (divider?.length && divider.every(c=>/^:?-+:?$/.test(c.text))) width = cells.length;
 				} else if (cells.length !== width) {
 					report("columns",i,line.start,line.end,"表头有 "+width+" 列，这一行有 "+cells.length+" 列");
 				}
@@ -5407,7 +5498,7 @@ window.__ModuleLoader__.load({
 				}
 				return true;
 			};
-			const ui = card.__clWriting = {panel,input,card,text:selection.text,close,valid,session};
+			const ui = card.__clWriting = {panel,input,card,text:selection.text,close,valid,session,returnAt:selection.end};
 			head.append(title,writingButton("关闭",close));
 			panel.append(head);
 			panel.addEventListener("keydown",event => {
@@ -6404,6 +6495,39 @@ window.__ModuleLoader__.load({
 			return replaceSpan(text,at,at,prefix+body+suffix);
 		}
 
+		// Keep a returned block separate from both neighbours. Refuse to split a
+		// table, an unfinished fence, a surrogate pair or a native reference.
+		function historyInsertion(text, at, raw) {
+			if (!raw || raw.includes(CHIP_CHAR) || !Number.isInteger(at) || at < 0 || at > text.length ||
+				(text[at-1] === "\r" && text[at] === "\n") ||
+				(/[\ud800-\udbff]/.test(text[at-1]) && /[\udc00-\udfff]/.test(text[at]))) return null;
+			const before = text.slice(0,at), after = text.slice(at);
+			const lines = readingLines(text);
+			let fence;
+			for (const line of lines) {
+				const m = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line.text);
+				if (!m) continue;
+				if (fence) {
+					if (!m[2].trim() && m[1].startsWith(fence.marker)) {
+						if (at > fence.start && at < line.end) return null;
+						fence = null;
+					}
+				} else if (m[1][0]!=="`" || !m[2].includes("`")) fence = {start:line.start,marker:m[1]};
+			}
+			if (fence && at > fence.start) return null;
+			const table = tableAt(text,at);
+			if (table && (table.invalid || (at > table.start && at < table.end))) return null;
+			const value = raw.replace(/\r\n?/g,"\n");
+			const left = !at || before.endsWith("\n\n") ? "" : before.endsWith("\n") ? "\n" : "\n\n";
+			const right = !after || after.startsWith("\n\n") ? "" : after.startsWith("\n") ? "\n" : "\n\n";
+			const start = at + left.length, end = start + value.length;
+			const pos = tableAt(value,0)?.rows?.[0]?.[0]?.start;
+			return {text:before+left+value+right+after, start:pos == null ? end : start+pos,
+				end:pos == null ? end : start+pos, from:start, to:end};
+		}
+
+		const readerSource = Symbol.for("dsh-prompt-reader.source.v1");
+		const composerActions = Symbol.for("dsh-composer-live.draft.v1");
 		function connectReader() {
 			const tools = ".dpr-reader > .dpr-tools";
 			const message = '[data-chat-flow-kind="user"],[data-chat-flow-kind="steering"]';
@@ -6414,7 +6538,7 @@ window.__ModuleLoader__.load({
 				const card = findCard(), input = card?.querySelector(INPUT_SEL);
 				if (!input || !input.contains(getSelection()?.focusNode)) return;
 				const snap = draftSelection(input);
-				if (snap) input.__clReturnPoint = {pos:snap.end,stamp:draftStamp(snap.text),session:materialSession()};
+				if (snap) input.__clReturnPoint = {start:snap.start,pos:snap.end,stamp:draftStamp(snap.text),session:materialSession()};
 			};
 			function verified(root) {
 				const bubble = root?.closest("[data-message-bubble]");
@@ -6422,6 +6546,36 @@ window.__ModuleLoader__.load({
 					|| bubble.parentElement?.childElementCount!==1 || !root.querySelector(":scope > .dpr-tools > .dpr-toggle")) return false;
 				for (let n = root; n !== bubble; n = n.parentElement) if (n.parentElement?.childNodes.length !== 1) return false;
 				return true;
+			}
+			// A snapshot lasts only as long as the open Reader menu. Re-check the
+			// host editor and session before using its original insertion point.
+			function prepare(root) {
+				const card = findCard(), input = card?.querySelector(INPUT_SEL);
+				if (!input || !verified(root) || controller.signal.aborted) return null;
+				const session = materialSession(), text = anchorsText(buildAnchors(input));
+				const point = input.__clReturnPoint;
+				const saved = point?.session === session && point.stamp === draftStamp(text) ? point : null;
+				const selection = draftSelection(input);
+				const at = selection?.end ?? saved?.pos ?? text.length;
+				const current = () => !controller.signal.aborted && input.isConnected && root.isConnected &&
+					findCard() === card && card.querySelector(INPUT_SEL) === input && verified(root) &&
+					session === materialSession() && anchorsText(buildAnchors(input)) === text;
+				return {
+					read() {
+						if (!current() || card.__dshClComposing || input.__lexicalEditor?.isComposing?.()) return null;
+						return {text,start:selection?.start ?? saved?.start ?? at,end:at};
+					},
+					edit(value) {
+						if (!current() || card.__dshClComposing || input.__lexicalEditor?.isComposing?.()) return "changed";
+						const edit = historyInsertion(text, at, value);
+						if (!edit) return "blocked";
+						if (!editStructure(card,input,{text,start:at,end:at},src=>historyInsertion(src,at,value))) return "changed";
+						render(card);
+						toast(card,/^zh\b/i.test(document.documentElement.lang || navigator.language)
+							? "已带回草稿，可撤销" : "Inserted into draft · Undo available");
+						return "ok";
+					}
+				};
 			}
 			async function insert(root) {
 				const card = findCard(), input = card?.querySelector(INPUT_SEL);
@@ -6447,12 +6601,13 @@ window.__ModuleLoader__.load({
 				const toggle = root.querySelector(":scope > .dpr-tools > .dpr-toggle");
 				const source = () => root.querySelector(":scope > .dpr-source");
 				// 临时打开「查看源码」取得确定的全文，随后恢复用户原先的阅读模式。
-				const opened = !source();
+				const direct = root.querySelector(":scope > .dpr-tools")?.[readerSource];
+				const opened = !direct && !source();
 				if (opened) {
 					toggle.click();
 					await new Promise(resolve=>requestAnimationFrame(resolve));
 				}
-				const raw = source()?.textContent;
+				const raw = direct ? direct() : source()?.textContent;
 				if (opened && source() && toggle.isConnected) toggle.click();
 				if (controller.signal.aborted || session !== materialSession() || !input.isConnected || !root.isConnected) return;
 				if (!raw || !verified(root) || raw.includes(CHIP_CHAR)) { toast(card,limited); return; }
@@ -6467,14 +6622,26 @@ window.__ModuleLoader__.load({
 				render(card);
 				toast(card,selected ? "已引用选中文字" : "已引用原文");
 			}
+			function translateQuote(button) {
+				const zh = /^zh\b/i.test(document.documentElement.lang || navigator.language);
+				const text = zh ? "引用到草稿" : "Quote in draft";
+				const label = button.lastChild;
+				if (label?.nodeType === 3 && label.data !== text) label.data = text;
+				button.title = zh ? "引用本条原文或选中文字，不发送" : "Quote this message or the selected text without sending";
+			}
 			function attach(el) {
 				if (el.querySelector(".dsh-cl-quote-to-draft") || !verified(el.parentElement)) return;
+				el[composerActions] = () => prepare(el.parentElement);
 				const button = writingButton("引用到草稿",()=>insert(el.parentElement).catch(()=>toast(findCard(),limited)));
 				button.className = "dsh-cl-quote-to-draft";
 				button.insertAdjacentHTML("afterbegin",iconSvg("quote"));
-				button.title = "引用本条原文或选中文字，不发送";
+				translateQuote(button);
 				el.append(button);
 			}
+			const locale = new MutationObserver(()=>{
+				document.querySelectorAll("button.dsh-cl-quote-to-draft").forEach(translateQuote);
+			});
+			locale.observe(document.documentElement,{attributes:true,attributeFilter:["lang"]});
 			// 增量处理新出现的来源按钮，不读取历史正文。旧消息没有完整原文入口时不附加整条引用。
 			const watch = new MutationObserver(changes=>{
 				for (const change of changes) {
@@ -6502,7 +6669,8 @@ window.__ModuleLoader__.load({
 				if (!sel.rangeCount || sel.isCollapsed) return;
 				const parent = sel.anchorNode?.parentElement;
 				const bubble = parent?.closest("[data-message-bubble]");
-				if (!bubble?.closest(message) || !document.getElementById("dsh-prompt-reader-style") || bubble.querySelector(tools)) return;
+				if (!bubble?.closest(message) || !document.getElementById("dsh-prompt-reader-style") || bubble.querySelector(tools)
+					|| bubble.querySelector(".dpr-plain")) return;
 				const rect = sel.getRangeAt(0).getBoundingClientRect();
 				hint = writingButton("无法引用 · 查看原因",()=>toast(findCard(),limited));
 				hint.className = "dsh-cl-quote-limit";
@@ -6514,7 +6682,9 @@ window.__ModuleLoader__.load({
 			return () => {
 				controller.abort();
 				watch.disconnect();
+				locale.disconnect();
 				hint?.remove();
+				document.querySelectorAll(tools).forEach(el=>{ delete el[composerActions]; });
 				document.querySelectorAll("button.dsh-cl-quote-to-draft").forEach(button=>button.remove());
 			};
 		}
@@ -6699,7 +6869,7 @@ window.__ModuleLoader__.load({
 		exports._compositionPlaceholder = compositionPlaceholder;
 		exports._materials = { materialStats, materialLimits, materialCandidate, materialFormats, materialFormat, materialTable, rebaseMaterials };
 		exports._tables = { tableAt, tableChange, parseSheet, sheetText, sheetMarkdown, tableValues, sheetPaste };
-		exports._writing = { draftOutline,findInDraft,replaceDraftHits,useHostKey,writingDefaults,inspectDraft,quoteHistory };
+		exports._writing = { draftOutline,draftContents,findInDraft,replaceDraftHits,useHostKey,writingDefaults,inspectDraft,quoteHistory,historyInsertion };
 		exports._readingReferences = readingReferences;
 		exports._computeBlockStates = computeBlockStates;
 		exports._lineClass = lineClass;

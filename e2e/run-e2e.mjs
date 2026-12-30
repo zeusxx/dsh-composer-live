@@ -116,7 +116,7 @@ async function autoCookie() {
 let cookiePairs = String(process.env.DSH_CL_AUTH_COOKIE || "")
 	.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
 if (!cookiePairs.length) {
-	try { cookiePairs = fs.readFileSync(path.join(HERE, T.cookieFile), "utf8").split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith("#")); } catch { /* 文件不存在 */ }
+	try { cookiePairs = fs.readFileSync(process.env.DSH_CL_COOKIE_FILE || path.join(HERE, T.cookieFile), "utf8").split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith("#")); } catch { /* 文件不存在 */ }
 }
 // 自动获取放在部署/探活之后（--with-deploy 时实例可能尚未启动，得先拉起来才拿得到 Set-Cookie）
 

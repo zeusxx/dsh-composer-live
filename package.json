@@ -1,7 +1,7 @@
 {
   "name": "dsh-composer-live",
-  "version": "1.0.1",
-  "description": "DSH Markdown editor with DSH live preview. Edit tables, fold long pastes and check drafts in the DSH composer. Quote earlier messages with Prompt Reader. DSH Markdown 输入框，支持长材料、表格、发送前检查与历史引用。",
+  "version": "1.1.0",
+  "description": "Live Markdown editing in the DSH composer. Navigate long drafts and edit tables. Bring back selected blocks and compare drafts with Prompt Reader. DSH Markdown 输入框，支持表格、长材料、历史复用和草稿对比。",
   "icon": "./assets/icon-180.png",
   "type": "module",
   "main": "index.js",

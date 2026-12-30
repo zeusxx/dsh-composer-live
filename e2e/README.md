@@ -1,6 +1,6 @@
-# Composer Live 1.0 测试说明
+# Composer Live 1.1 测试说明
 
-Run `node test-live.cjs` from a GitHub checkout for 694 unit tests. For the 204 browser scenarios, use a disposable DSH Web instance and an empty test workspace. Set `DSH_CL_PORT` and `DSH_CL_DSH_HOME` explicitly. The runner edits and clears the test draft.
+Run `node test-live.cjs` from a GitHub checkout to run the unit tests. For the 204 browser scenarios, use a disposable DSH Web instance and an empty test workspace. Set `DSH_CL_PORT` and `DSH_CL_DSH_HOME` explicitly. The runner edits and clears the test draft.
 
 在 GitHub 源码目录运行 `node test-live.cjs`，无需登录 DSH。要测试本地源码，可在独立测试环境执行 `dsh plugin --profile web add "file:/absolute/path/to/dsh-composer-live"`，将路径换为当前源码目录，再重启测试实例。npm 安装包只提供运行所需的插件与说明。
 
@@ -35,14 +35,16 @@ node e2e/run-e2e.mjs --headed              # 有头模式，人工观察
 node e2e/run-e2e.mjs --diag-dy             # 输出 INV-3 超差字符的坐标偏移诊断
 ```
 
-## 1.0.1 的补充验收
+## 1.1.0 的补充验收
 
 以下专项使用维护环境中的浏览器脚本和虚构消息。公开仓库包含通用回归脚本，下面给出无需专项脚本也能复现的操作。
 
 - 按[示例](../docs/markdown-prompt.md)核对第 5 行的占位符，确认定位和忽略不改原文。复制一份标题，打开大纲跳到第二处，折叠前一节，再检查源码。
 - 选中文字后切换专注模式、调整宽度并退出。确认选区和附件保留。查找、预览、取消、全部替换、撤销，依次比对原文。
 - 粘贴 100 行虚构日志。核对原文、展开滚动和撤销。另测宽表、空列、前导零及 Tab 换格。在明暗主题和窄屏下分别检查。
-- 使用带虚构历史消息的测试环境，启停 Prompt Reader 和 Composer Live。核对原文、局部引用和撤销。附件、分段或遮罩消息不得猜补内容。无需真实投递。
+- 使用虚构历史消息，启停 Prompt Reader 0.2.0 和 Composer Live。检查重复标题的定位、跳到末尾和返回。试用旧版阅读器，原有引用操作仍应可用。
+- 依次带回一个章节、一张表、一段代码和两个未完成任务。逐次检查插入位置、原生文件引用和撤销结果。把时间从 15:30 改到 16:00，对比指定表格，再测试重复行名时的逐行对比。
+- 切换草稿或变更目标后，旧菜单不能把内容写进错误的草稿。附件、分段和遮罩消息不得猜补原文。核对所有动作均未发送。
 - 让光标经过「查看源码」和「引用到草稿」，按 Tab 切到第二个按钮，再切换「查看排版」。检查文字末尾没有竖线，悬停底色一致，键盘焦点可见。在窄气泡中按钮应换行。插入草稿后，引用段落仍应有左侧竖线。
 - 完整测试范围见[兼容性记录](../docs/guide.zh-CN.md#compatibility)。
 
@@ -52,6 +54,8 @@ node e2e/run-e2e.mjs --diag-dy             # 输出 INV-3 超差字符的坐标�
 | --- | --- |
 | `DSH_CL_PORT` | 被测实例端口（请显式设置） |
 | `DSH_CL_E2E_CLIENT` | 可选的本地 `client.js` 路径，仅替换独立测试浏览器加载的脚本 |
+| `DSH_PR_E2E_CLIENT` | 同时验证 Prompt Reader 时可指定其候选 `client.js`，只影响测试浏览器 |
+| `DSH_CL_COOKIE_FILE` | 指向已有的本机测试登录文件。不要把文件放进提交或测试报告 |
 | `DSH_CL_TEST_WORKSPACE` | 独立测试工作区，默认 `dsharness-test` |
 | `DSH_CL_DSH_HOME` | 被测实例的 DSH_HOME（默认取 `DSH_HOME`，再默认 `~/.dsh`）——推导部署副本位置 |
 | `DSH_CL_DST_PKG` | 部署副本 package.json 完整路径（优先于推导；不存在时跳过版本对照） |
