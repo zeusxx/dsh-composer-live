@@ -1,10 +1,10 @@
 # Composer Live 1.1 使用指南
 
-[安装](https://github.com/zeusxx/dsh-composer-live/blob/v1.1.0/README.zh-CN.md#安装) · [复制示例](https://github.com/zeusxx/dsh-composer-live/blob/v1.1.0/docs/markdown-prompt.md) · [快捷键](#keys) · [兼容范围](#compatibility) · [English](https://github.com/zeusxx/dsh-composer-live/blob/v1.1.0/docs/guide.md)
+[安装](https://github.com/zeusxx/dsh-composer-live/blob/v1.1.1/README.zh-CN.md#安装) · [复制示例](https://github.com/zeusxx/dsh-composer-live/blob/v1.1.1/docs/markdown-prompt.md) · [快捷键](#keys) · [兼容范围](#compatibility) · [English](https://github.com/zeusxx/dsh-composer-live/blob/v1.1.1/docs/guide.md)
 
 用 **⋯ 更多** 打开写作工具。光标移入表格、列表或代码块，菜单也会提供对应操作。截图展示测试环境中的虚构草稿，配色和字体跟随 DSH。
 
-![编辑任务和时间表](https://raw.githubusercontent.com/zeusxx/dsh-composer-live/v1.1.0/docs/screenshots/overview.png)
+![编辑任务和时间表](https://raw.githubusercontent.com/zeusxx/dsh-composer-live/v1.1.1/docs/screenshots/overview.png)
 
 ## 长文写作与输入偏好
 
@@ -19,7 +19,7 @@
 
 偏好沿用当前浏览器的设置。原文粘贴与自动收起是两个独立选项。按 Ctrl/Cmd+Shift+V 可以临时跳过两者。以下快捷键说明以默认偏好为准。
 
-![专注模式与文档大纲](https://raw.githubusercontent.com/zeusxx/dsh-composer-live/v1.1.0/docs/screenshots/focus-line.png)
+![专注模式与文档大纲](https://raw.githubusercontent.com/zeusxx/dsh-composer-live/v1.1.1/docs/screenshots/focus-line.png)
 
 ## 发送前检查与历史引用
 
@@ -31,7 +31,7 @@
 
 ### 在旧消息里开始第二稿
 
-搭配 [Prompt Reader 0.2.0](https://github.com/zeusxx/dsh-prompt-reader/blob/v0.2.0/README.zh-CN.md) 时，先在当前草稿里放好光标。已有选区的文字会保留，新内容放在选区末尾。
+搭配 [Prompt Reader 0.2.1](https://github.com/zeusxx/dsh-prompt-reader/blob/v0.2.1/README.zh-CN.md) 时，先在当前草稿里放好光标。已有选区的文字会保留，新内容放在选区末尾。
 
 | 想做什么 | 在旧消息里怎么操作 |
 | --- | --- |
@@ -42,7 +42,7 @@
 
 不会自动发送、回写旧消息或另存对比内容。关闭后再打开会按当前草稿重新比较。草稿变化、输入法组字或光标处于另一张表或代码块时，请先完成编辑并移出该块，再重新打开菜单。附件、遮罩和不完整的引用不会被拼成原文。
 
-![只带回活动表并保留已有草稿](https://raw.githubusercontent.com/zeusxx/dsh-composer-live/v1.1.0/docs/screenshots/quote.png)
+![只带回活动表并保留已有草稿](https://raw.githubusercontent.com/zeusxx/dsh-composer-live/v1.1.1/docs/screenshots/quote.png)
 
 ## 长材料
 
@@ -52,7 +52,11 @@
 - 在材料的 **更多** 中可选原文、引用、代码块。剪贴板含可识别的富文本或 Markdown 时提供 Markdown，含网页表格或列数一致的制表符数据时提供表格。编辑原文或刷新后，以当时的正文作为转换起点。要跳过插件的粘贴处理，用 Ctrl/Cmd+Shift+V。
 - 同一标签页刷新时按草稿核对位置。卡片名称和折叠状态只保存在该标签页，不进入草稿。无法确认位置时直接显示原文。为保持输入流畅，未收起且没有材料卡片的超长草稿（30,000 个 UTF-16 代码单元起）使用原生文字显示。
 
-![原样收起访谈记录](https://raw.githubusercontent.com/zeusxx/dsh-composer-live/v1.1.0/docs/screenshots/material.png)
+![原样收起访谈记录](https://raw.githubusercontent.com/zeusxx/dsh-composer-live/v1.1.1/docs/screenshots/material.png)
+
+## 代码语言菜单
+
+点代码块的语言标签打开操作菜单。标签与下拉提示分别按实际底色检查，原色对比度达到 4.5∶1 就保留。切换主题后自动重新检查，无须设置。代码高亮和围栏文字不受影响。
 
 ## 表格编辑与 Excel
 
@@ -88,7 +92,7 @@
 - **Ctrl+B / Ctrl+I / Ctrl+E** 分别切换加粗、斜体和行内代码。选中完整正文，或连同两侧标记一起选中，再用一次相同命令即可取消这一层格式。撤销后恢复原文和选区。
 - **Ctrl+Enter / Cmd+Enter** 在列表、引用、表格和代码围栏中也交给 DSH，按宿主设置排队或插话。带 Alt 或混合修饰键时同样不会自动续写。
 
-![选区格式工具栏](https://raw.githubusercontent.com/zeusxx/dsh-composer-live/v1.1.0/docs/screenshots/selection-bar.png)
+![选区格式工具栏](https://raw.githubusercontent.com/zeusxx/dsh-composer-live/v1.1.1/docs/screenshots/selection-bar.png)
 
 ## 粘贴处理
 
@@ -109,7 +113,7 @@
 - 阅读区在代码块上方显示语言标签。原有浮层将围栏字符淡化，标签显示在起始围栏附近。
 - 代码块和行内代码使用局部等宽字体，前后的正文保留原有字体。
 
-![浅色模式下的代码块](https://raw.githubusercontent.com/zeusxx/dsh-composer-live/v1.1.0/docs/screenshots/prompt-preview.png)
+![浅色模式下的代码块](https://raw.githubusercontent.com/zeusxx/dsh-composer-live/v1.1.1/docs/screenshots/prompt-preview.png)
 
 ## 阅读排版
 
@@ -209,4 +213,4 @@
 
 如果图片位置或光标异常，用 `</>` 先确认原文。另一款插件接管了 Enter、Tab 或候选列表时，可在「更多 → 输入偏好」把这些按键交回 DSH。切换已发消息阅读器时，请先停用旧的阅读器。
 
-[说明首页](https://github.com/zeusxx/dsh-composer-live/blob/v1.1.0/README.zh-CN.md) · [排版原理](https://github.com/zeusxx/dsh-composer-live/blob/v1.1.0/docs/architecture.md) · [反馈问题](https://github.com/zeusxx/dsh-composer-live/issues)
+[说明首页](https://github.com/zeusxx/dsh-composer-live/blob/v1.1.1/README.zh-CN.md) · [排版原理](https://github.com/zeusxx/dsh-composer-live/blob/v1.1.1/docs/architecture.md) · [反馈问题](https://github.com/zeusxx/dsh-composer-live/issues)

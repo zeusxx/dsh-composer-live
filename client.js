@@ -3151,7 +3151,7 @@ window.__ModuleLoader__.load({
 					color: var(--dsh-cl-caption,var(--dsw-alias-label-secondary,currentColor)); font: 12px/1.6 var(--dsh-cl-r-mono);
 				}
 				.dsh-cl-reading .dsh-cl-reading-fence {
-					display: block; padding: 3px 9px; color: var(--dsh-cl-caption,var(--dsw-alias-label-secondary,currentColor));
+					display: block; padding: 3px 9px; color: var(--dsh-cl-fence-ink,var(--dsw-alias-label-secondary,currentColor));
 					font: 12px/1.6 var(--dsh-cl-r-mono); white-space: pre-wrap;
 				}
 				.dsh-cl-reading .dsh-cl-reading-fence[data-cl-fence-line="open"] { border-block-end: 1px solid var(--dsh-cl-block-edge,var(--dsw-alias-border-l3,transparent)); }
@@ -3619,14 +3619,17 @@ window.__ModuleLoader__.load({
 				.dsh-cl-material-editor input[type=checkbox] { justify-self:start; width:1.1em; height:1.1em }
 				.dsh-cl-table-dialog { width:min(34rem,92vw); font-family:var(--dsw-font-family,inherit) }
 				.dsh-cl-table-dialog p { white-space:pre-wrap; overflow-wrap:anywhere }
-				.dsh-cl-table-dialog pre { overflow:auto; max-height:32vh; padding:.6em; background:var(--dsh-cl-block,transparent); overscroll-behavior:contain }
+				.dsh-cl-table-dialog pre { overflow:auto; max-height:32vh; padding:.6em; color:inherit; background:color-mix(in srgb,currentColor 6%,transparent); overscroll-behavior:contain }
 				.dsh-cl-table-dialog footer { flex-wrap:wrap }
-				.dsh-cl-table-dialog button:last-child { background:var(--dsw-alias-button-ghost-active-fill,transparent); color:var(--dsw-alias-link,inherit) }
+				.dsh-cl-table-dialog button:last-child,
+				.dsh-cl-actions[aria-label="表格操作"] > button[aria-pressed=true] {
+					background:var(--dsw-alias-button-ghost-active-fill,color-mix(in srgb,currentColor 10%,transparent));
+					color:inherit; font-weight:600;
+				}
 				.dsh-cl-actions .dsh-cl-table-status { grid-column:1/-1; padding:.4em; font-weight:600; color:var(--dsw-alias-label-secondary,inherit) }
 				.dsh-cl-actions[aria-label="表格操作"] { grid-template-columns:repeat(6,minmax(0,1fr)) }
 				.dsh-cl-actions[aria-label="表格操作"] > button { grid-column:span 3 }
 				.dsh-cl-actions[aria-label="表格操作"] > button[aria-pressed] { grid-column:span 2 }
-				.dsh-cl-actions[aria-label="表格操作"] > button[aria-pressed=true] { background:var(--dsw-alias-button-ghost-active-fill,transparent); color:var(--dsw-alias-link,inherit) }
 				.dsh-cl-reading-on { position:relative; overflow:clip }
 				.dsh-cl-reading-on > [data-composer-input] { position:absolute!important; inset:0 0 auto!important; width:100%!important; max-height:100%!important; overflow:clip!important; opacity:0!important; pointer-events:none!important; }
 				.dsh-cl-reading-on > .dsh-cl-live, .dsh-cl-reading-on > .dsh-cl-sentinel { visibility:hidden }
@@ -3636,7 +3639,7 @@ window.__ModuleLoader__.load({
 				.dsh-cl-reading-caret { position:absolute; pointer-events:none; width:1.5px; background:var(--dsh-cl-ink,currentColor); z-index:2; }
 				.dsh-cl-btn[hidden],.dsh-cl-reading pre[hidden]{display:none!important}
 				.dsh-cl-reading .dsh-cl-reading-language{cursor:pointer;user-select:none}
-				.dsh-cl-reading-language::after{content:attr(data-summary) "  ▾";opacity:.9}
+				.dsh-cl-reading-language::after{content:attr(data-summary) "  ▾";opacity:var(--dsh-cl-summary-opacity,1)}
 				.dsh-cl-reading-language:empty::before{content:"代码"}
 				.dsh-cl-reading-language:hover,.dsh-cl-reading-language:focus-visible{text-decoration:underline}
 				.dsh-cl-toolbar{container-type:inline-size}
@@ -6371,6 +6374,35 @@ window.__ModuleLoader__.load({
 		}
 		//#endregion
 
+		function luminance([r, g, b]) {
+			const linear = value => {
+				const n = value / 255;
+				return n <= .04045 ? n / 12.92 : ((n + .055) / 1.055) ** 2.4;
+			};
+			return .2126 * linear(r) + .7152 * linear(g) + .0722 * linear(b);
+		}
+
+		// The language label opens a menu. Preserve a readable host color verbatim,
+		// including alpha. Otherwise move the painted color just far enough toward
+		// black or white, using the actual banner behind the label.
+		function readableCaption(original, painted, background) {
+			const paper = luminance(background);
+			const readable = rgb => {
+				const ink = luminance(rgb);
+				return (Math.max(ink, paper) + .05) / (Math.min(ink, paper) + .05) >= 4.5;
+			};
+			if (readable(painted)) return original;
+			const end = (paper + .05) / .05 >= 1.05 / (paper + .05) ? 0 : 255;
+			const mix = amount => [0, 1, 2].map(i => Math.round(painted[i] + (end - painted[i]) * amount / 255));
+			let low = 0, high = 255;
+			while (high - low > 1) {
+				const mid = (high + low) >> 1;
+				if (readable(mix(mid))) high = mid;
+				else low = mid;
+			}
+			return "rgb(" + mix(high).join(", ") + ")";
+		}
+
 		// Read the host renderer itself: skins can style Markdown elements directly, in
 		// addition to changing theme variables. A private sample also works in an empty chat.
 		function watchMarkdownPalette() {
@@ -6416,10 +6448,6 @@ window.__ModuleLoader__.load({
 				const [r, g, b] = channels(["Canvas", ...layers]);
 				return `rgb(${r}, ${g}, ${b})`;
 			}
-			function luminance(color) {
-				const [r, g, b] = Array.from(channels([color]), c => c / 255).map(c => c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4);
-				return .2126 * r + .7152 * g + .0722 * b;
-			}
 			let card, frame = 0, settled = 0;
 			function read() {
 				frame = 0;
@@ -6428,7 +6456,7 @@ window.__ModuleLoader__.load({
 				if (!pre || !inline || !quote || !th || !hr || !plain || !painter) return;
 				const style = node => getComputedStyle(node || plain);
 				const codeBG = visibleBackground(pre), cardBG = visibleBackground(card || document.body);
-				const l1 = luminance(codeBG), l2 = luminance(cardBG);
+				const l1 = luminance(channels([codeBG])), l2 = luminance(channels([cardBG]));
 				const selection = getComputedStyle(plain, "::selection");
 				const customSelection = channels([selection.backgroundColor])[3] !== 0;
 				const check = element('input[type="checkbox"]');
@@ -6447,7 +6475,14 @@ window.__ModuleLoader__.load({
 				const leaves = Array.from(sample.querySelectorAll("*")).filter(n => !n.childElementCount);
 				const caption = leaves.find(n => n.textContent.trim() === "js" && !pre.contains(n));
 				values.banner = caption ? visibleBackground(caption.parentElement) : codeBG;
-				values.caption = caption ? style(caption).color : "";
+				const original = caption ? style(caption).color : "";
+				const banner = channels([values.banner]);
+				const ink = original && channels([values.banner, original]);
+				values.caption = original && readableCaption(original, ink, banner);
+				// The dropdown arrow and summary are ordinarily painted at 90% opacity.
+				values["summary-opacity"] = original && values.caption === original &&
+					readableCaption(original, ink.map((n, i) => .9 * n + .1 * banner[i]), banner) === original ? ".9" : "1";
+				values["fence-ink"] = original;
 				const tokens = { kw: "const", str: '"ready"', num: "42", fn: "label", lit: "true", com: "// note" };
 				for (const [key, token] of Object.entries(tokens)) {
 					const leaf = leaves.find(n => pre.contains(n) && n.textContent.trim() === token);
@@ -6918,6 +6953,7 @@ window.__ModuleLoader__.load({
 		exports._markCodeFonts = markCodeFonts;
 		exports._paraHasChip = paraHasChip;
 		exports._styleText = styleText;
+		exports._readableCaption = readableCaption;
 		return module.exports;
 	}
 });

@@ -1051,5 +1051,14 @@ t('前面插字',shift('前面甲乙甲乙后'),[{id:1,start:2,end:4},{id:2,star
 t('后面插字',shift('前甲乙甲乙后面'),twin);
 t('跨区剪切退出折叠',shift('前甲乙后',{start:2,end:4}),[]);
 t('内部改动返回普通正文',shift('前甲乙甲新乙后'),[twin[0]]);
+const caption = mod._readableCaption;
+const gray = n => [n,n,n];
+t('caption: keep host ink',caption('rgb(32, 31, 27)',[32,31,27],gray(249)),'rgb(32, 31, 27)');
+t('caption: retain readable alpha',caption('rgba(255,255,255,.8)',gray(204),gray(0)),'rgba(255,255,255,.8)');
+t('caption: nearest passing gray on white',caption('pale',gray(119),gray(255)),'rgb(118, 118, 118)');
+t('caption: nearest passing gray on black',caption('dim',gray(116),gray(0)),'rgb(117, 117, 117)');
+t('caption: already near threshold',caption('unchanged',gray(118),gray(255)),'unchanged');
+t('caption: too little alpha on white',caption('rgba(0,0,0,.25)',gray(191),gray(255)),'rgb(118, 118, 118)');
+t('caption: stays tinted',caption('tint',[160,178,204],gray(255)).match(/\d+/g).map(Number).every((n,i,a)=>!i || n>a[i-1]),true);
 console.log(`\n结果: ${pass} 通过 / ${fail} 失败`);
 process.exit(fail ? 1 : 0);
